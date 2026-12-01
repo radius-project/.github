@@ -120,7 +120,7 @@ Release-impact labels and review or merge policy are not configured here. The re
 
 ## Opting a repository in
 
-The PR status labels group in [`.github/sync.yml`](../../sync.yml) enrolls `radius-project/.github`, `ai-extensions`, `dashboard`, `docs` (synced to `edge`; see [Limitations](#limitations)), `lab`, `radius`, `recipes`, `resource-types-contrib`, and `website`. To enroll another repository:
+The PR status labels group in [`.github/sync.yml`](../../sync.yml) enrolls `radius-project/.github`, `ai-extensions`, `dashboard`, `docs` (synced to `edge`, its default branch), `lab`, `radius`, `recipes`, `resource-types-contrib`, and `website`. To enroll another repository:
 
 1. Remove any repository-local lifecycle-label workflows, scripts, and configuration so only one writer updates the labels.
 2. Add the repository to the PR status labels group in [`.github/sync.yml`](../../sync.yml), and add any repository-specific labels, including those in an existing `.github/labels.yml` and any existing `pr:` labels, to that group's `repo_labels` (see [Label catalog](#label-catalog)). After the change merges, the Sync workflow opens a pull request in the target repository that adds:
@@ -206,7 +206,6 @@ The `Labels` workflow applies `.github/labels.yml` with [crazy-max/ghaction-gith
 - **Fork hold checks.** Configuration variables are not passed to fork `pull_request` runs; see [Hold check](#hold-check).
 - **Approval inference.** For ruleset-protected branches without an aggregate review decision, CODEOWNER approval is only inferred from `.github/CODEOWNERS` on the base branch.
 - **Size limits.** A PR with more than 100 labels or more than 100 pending review requests fails reconciliation rather than being classified from partial data.
-- **Non-default sync branch.** `radius-project/docs` is synced to `edge`, but its default branch is a release branch cut from `edge`. `pull_request_target` runs use the base branch's workflow, so PRs into `edge` are labeled as soon as the sync pull request merges. Scheduled reconciliation, `workflow_run` review signals, manual runs, and the `Labels` sync run only from the default branch, so they start once the next release branch is cut from `edge`. Until then, PRs into other branches are not labeled, and lifecycle labels that the reconciler adds lack the shared colors and descriptions. The docs `PR Checks` workflow's required `Check for do-not-merge tag` job is being switched to the shared [hold check](#hold-check) behind a gate job that keeps that context name.
 - **Platform.** The reusable workflows load their actions with the `$/` self-repository syntax, which requires GitHub.com (not GitHub Enterprise Server) and runner 2.336.0 or newer. actionlint 1.7.12 does not recognize `$/` yet ([rhysd/actionlint#711](https://github.com/rhysd/actionlint/issues/711)).
 
 ## Trust model

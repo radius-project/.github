@@ -139,14 +139,6 @@ group:
       - source: sync-templates/.github/instructions/markdown.instructions.md
         dest: .github/instructions/markdown.instructions.md
 
-  # Signed release upmerge - native callers only; shared implementation stays
-  # here. Keep the destination filename used by the release coordinator.
-  - repos: |
-      radius-project/samples@edge
-    files:
-      - source: workflow-templates/upmerge-samples.yml
-        dest: .github/workflows/upmerge.yaml
-
   # Backports from main into existing release/X.Y branches.
   - repos: |
       radius-project/radius
@@ -162,11 +154,7 @@ group:
   # Enrolled: .github, ai-extensions, dashboard, docs (edge), lab, radius,
   # recipes, resource-types-contrib and website. Add repositories here only
   # after their own lifecycle-label workflows have been removed.
-  # docs syncs to edge, which is not its default branch. PRs into edge are
-  # labeled right away, but the schedule, review signals and label sync run
-  # only from the default branch, so they start once the next release branch
-  # is cut from edge. docs' required "Check for do-not-merge tag" check is
-  # moving to the shared hold check (__pr-holds.yml) in docs.
+  # docs syncs to edge, its default branch.
   # Docs: .github/actions/pr-status-labels/README.md
   - repos: |
       radius-project/.github
