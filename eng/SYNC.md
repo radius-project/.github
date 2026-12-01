@@ -28,7 +28,6 @@ This document describes the centralized file synchronization used across the `ra
   - [PR Author Assignment (Radius PoC)](#pr-author-assignment-radius-poc)
   - [PR Status Labels](#pr-status-labels)
   - [Labels](#labels)
-  - [Signed Release Upmerge](#signed-release-upmerge)
   - [Release Backports](#release-backports)
   - [Lockfile Registry Policy](#lockfile-registry-policy)
 - [Adding New Files to Sync](#adding-new-files-to-sync)
@@ -272,7 +271,6 @@ Files in `.github/workflows/` that are intended to be **reusable workflows** (ca
 | `__pr-status-labels.yml`  | Applies PR lifecycle labels                   |
 | `__pr-holds.yml`          | Fails when a PR carries a manual hold label   |
 | `__labels.yml`            | Applies a repository's synced labels file     |
-| `__upmerge.yml`           | Creates signed release-to-edge net-diff PRs    |
 
 ### Workflow Relationship Diagram
 
@@ -323,7 +321,7 @@ PR lifecycle labeling is maintained in [the PR Status Labels action](../.github/
 
 The dedicated PR status labels group in `.github/sync.yml` enrolls **`radius-project/.github`, `ai-extensions`, `dashboard`, `docs@edge`, `lab`, `radius`, `recipes`, `resource-types-contrib`, and `website`**. Add a repository to that group only after its own lifecycle-label workflows are removed, so only one writer updates its labels. See [Opting a repository in](../.github/actions/pr-status-labels/README.md#opting-a-repository-in).
 
-`docs` is synced to `edge`, which is not its default branch. PRs into `edge` are labeled as soon as the sync pull request merges, but scheduled reconciliation, review-triggered updates, and the label sync run only from the default branch, so they start once the next release branch is cut from `edge`. See [Limitations](../.github/actions/pr-status-labels/README.md#limitations).
+`docs` is synced to `edge`, its default branch.
 
 The release-impact check (`PR Required Labels`) is Radius-only and is not part of this group.
 
@@ -336,33 +334,11 @@ Label definitions are managed only in this repository and synced to `.github/lab
 
 Repositories must not edit their synced `.github/labels.yml`; change the template or `repo_labels` instead, and the Sync workflow opens a pull request with the rendered file. When that pull request merges, the synced `Labels` workflow applies the file with `skip-delete`, so labels the file does not list are preserved. The workflow also reverts manual edits to the labels the file defines. Renaming lifecycle labels through the `PR_STATUS_LABELS` variable needs matching definitions in `repo_labels`, each with `from_name` set to the old name. See [Label catalog](../.github/actions/pr-status-labels/README.md#label-catalog).
 
-### Signed Release Upmerge
-
-Release upmerge logic lives inline in [`__upmerge.yml`](../.github/workflows/__upmerge.yml). The thin native [samples caller](../workflow-templates/upmerge-samples.yml) is synced as-is to **`.github/workflows/upmerge.yaml`**; the release coordinator depends on that filename and the inner step name **`Create pull request`**. The shared implementation is not copied into consumer repositories.
-
-The dedicated mapping in `.github/sync.yml` enrolls only **`radius-project/samples@edge`**. Its caller passes `bicepconfig.json` as the `preserve-paths` input. Manage that input in the native caller YAML here, not in the synced caller downstream. Docs no longer uses upmerge after its GitHub Pages migration.
-
-| Caller parameter | Contract |
-| --- | --- |
-| `preserve-paths` input | Required newline-delimited list of literal repository-relative file paths. Use `/` separators; blank lines and CRLF lists are accepted. Absolute paths, traversal, `.git` components, backslashes, pathspec prefixes and directories are rejected. Files retain their edge state, including absence or deletion. |
-| `RADIUS_RELEASE_BOT_CLIENT_ID` secret | Required release GitHub App client ID, passed explicitly by the caller. |
-| `RADIUS_RELEASE_BOT_PRIVATE_KEY` secret | Required release GitHub App private key, passed explicitly by the caller. |
-
-Callers expose only `workflow_dispatch` and grant the reusable job `contents: read`. The App installation must already have Contents, Pull requests and Workflows write access to the caller repository. Its short-lived token is scoped to that repository only; it needs no installation on `.github`. No new grants or secrets are provisioned by the workflow.
-
-The workflow uses the caller's repository and selected source branch. Every attempt, including a rerun, fetches the latest source and `edge` branch heads together, then prepares a native Git squash from those exact commits without importing source ancestry. GitHub's original event `github.sha` is not used as the content source. The attempt summary and PR body record the resolved source and edge SHAs; commits pushed after that fetch are included by the next attempt. A missing branch or fetch error stops the run instead of falling back to an older commit. The pinned create-pull-request action publishes one App-signed net-diff commit with an explicit App DCO trailer. Only the preparation step receives a committer identity; the signing action's author and committer are not overridden. The native `pull-request-commits-verified` output and returned PR details must confirm publication.
-
-A clean merge preserves both branches' changes and opens a **ready-for-review** PR. Conflicts confined to preserved files are resolved using edge's state without discarding other merged content. Other content conflicts stop the run and list the affected files in its log and summary; no draft or provisional source snapshot is published. Resolve the conflicting changes on either branch through normal review, then rerun: fixes merged into either the selected source branch or `edge` are picked up by the new attempt. Unrelated Git failures also stop the run. A genuine no-op **skips `Create pull request`**, so the coordinator does not discover an old or empty PR. Review and branch rules still apply.
-
-Callers follow the organization's `@main` convention: new runs receive shared logic updates without another caller sync. Workflow-code selection is separate from the branch-content refresh above. [GitHub's rerun rules](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#behavior-of-reusable-workflows-when-re-running-jobs) distinguish rerunning failed/specific jobs, which reuse the first attempt's shared-workflow commit, from rerunning all jobs, which resolves `@main` again. For a run created before the fresh-head behavior was deployed, choose **Re-run all jobs** to load it; a failed-job retry can still execute the old implementation. Runs created with the new implementation refresh both content heads on every retry. Historical inline runs do not adopt the new caller by retrying; recorded release receipts are not rewritten.
-
-Caller updates stay enrolled only on edge; future samples release branches inherit them when cut. Do not add permanent sync mappings for old release branches.
-
 ### Release Backports
 
 [`__release-backport.yml`](../.github/workflows/__release-backport.yml) and the [Release Backport action](../.github/actions/release-backport/action.yml) maintain the shared implementation. The reusable workflow loads the action with `$/`, keeping its scripts at the same commit as the workflow. Only the native [`release-backport.yml` caller](../workflow-templates/release-backport.yml) is synced to `.github/workflows/release-backport.yaml` in **`radius`, `bicep-types-aws`, `dashboard`, and `recipes`**.
 
-These repositories develop on `main`, squash-merge source PRs, and selectively backport to existing `release/X.Y` branches. This does not enroll docs or samples: samples uses `vX.Y`-to-`edge` upmerge and docs uses a different release process. A repository using this backport model can be enrolled by adding it to the dedicated sync group; do not change the generic caller per repository.
+These repositories develop on `main`, squash-merge source PRs, and selectively backport to existing `release/X.Y` branches. This does not enroll docs or samples: both develop on `edge`, their default branch, and backport selected fixes to `vX.Y` with separate pull requests. This shared backport automation covers only `main` to `release/X.Y`. A repository using this backport model can be enrolled by adding it to the dedicated sync group; do not change the generic caller per repository.
 
 Apply `backport release/X.Y` to a PR merged into that repository's `main`. Labels may also be applied before merge. The workflow selects pending sources in main's first-parent merge order and opens one backport PR per channel at a time. Rebase-merge the reviewed backport to preserve its source title and exact cherry-pick trailer; the release-branch push starts the next queued item. Already-included source commits and verified merged backports are skipped. No branch is created, no backport is merged automatically, and closing a backport without resolving its existing automation branch requires manual reconciliation.
 
@@ -374,7 +350,7 @@ gh workflow run release-backport.yaml --repo radius-project/recipes --ref main -
 
 This processes the same labeled queue; it does not select unmerged PRs or infer which fixes belong in a release. Ordinary successful backports are ready for review. A conflicting backport remains a draft containing only a handoff document on the unchanged release base, not a provisional source snapshot. Follow its exact recovery commands before marking it ready.
 
-Each caller must have access to `RADIUS_RELEASE_BOT_CLIENT_ID` and `RADIUS_RELEASE_BOT_PRIVATE_KEY`, either as repository secrets or approved organization secrets. The App needs Contents, Workflows, Issues, and Pull requests write access on each enrolled repository; its token is scoped to that repository only. GitHub's job token needs only Contents, Issues, and Pull requests read. The workflow checks out trusted `main`, never a PR head, and executes the centrally maintained action. Backports retain the existing Radius source-author and DCO contract rather than replacing the author with the App for cryptographic signing. They are not the App-signed upmerge commits described above.
+Each caller must have access to `RADIUS_RELEASE_BOT_CLIENT_ID` and `RADIUS_RELEASE_BOT_PRIVATE_KEY`, either as repository secrets or approved organization secrets. The App needs Contents, Workflows, Issues, and Pull requests write access on each enrolled repository; its token is scoped to that repository only. GitHub's job token needs only Contents, Issues, and Pull requests read. The workflow checks out trusted `main`, never a PR head, and executes the centrally maintained action. Backports retain the existing Radius source-author and DCO contract rather than replacing the author with the App for cryptographic signing.
 
 Merge this shared implementation first, then review the normal Sync PRs in the four repositories. Create each supported channel's `backport release/X.Y` label if absent and allow rebase merges on `release/*`. Existing release branches also need the thin caller before their push events can advance the queue: label the merged caller-sync PR for those channels and merge its generated backports, or reconcile the channel manually from `main` until that bootstrap completes. New release branches inherit the caller; do not add permanent version-specific sync mappings. Retain Radius's required release-branch provenance check and all normal review rules.
 
@@ -388,7 +364,7 @@ Run `node --test .github/actions/*/*.test.mjs` in this repository with Node.js, 
 
 [`__lockfile-registry-policy.yml`](../.github/workflows/__lockfile-registry-policy.yml) checks registry references in tracked lockfiles and package-source configuration, using the [shared action](../.github/actions/lockfile-registry-policy/README.md) from the same commit. The defaults block `*.pkgs.visualstudio.com` and `pkgs.dev.azure.com`. Repositories can replace the list using the `LOCKFILE_BLOCKED_REGISTRIES` Actions variable; hostname and HTTP(S) URL patterns support `*` and `?`.
 
-The lockfile registry policy group in [`.github/sync.yml`](../.github/sync.yml) enrolls **all currently unarchived organization repositories**. The existing [Sync workflow](../.github/workflows/sync.yml) distributes [the thin caller](../workflow-templates/lockfile-registry-policy.yml) through its normal pull requests and `repo-sync` branch prefix; no separate sync workflow is needed. `docs` and `samples` retain their `edge` targets, while other repositories use their default branches. Other shared-file groups are unchanged.
+The lockfile registry policy group in [`.github/sync.yml`](../.github/sync.yml) enrolls **all currently unarchived organization repositories**. The existing [Sync workflow](../.github/workflows/sync.yml) distributes [the thin caller](../workflow-templates/lockfile-registry-policy.yml) through its normal pull requests and `repo-sync` branch prefix; no separate sync workflow is needed. `docs` and `samples` keep their explicit `edge` targets, which are their default branches, and other repositories use their default branches. Other shared-file groups are unchanged.
 
 Merge the shared implementation first, then merge the generated downstream sync PRs to activate checks. The Files Sync App must have access to every listed repository, including private and internal repositories, and permission to update workflow files. Maintain the group's repository list as repositories are added or archived. See the action documentation for package-manager coverage, override precedence, binary-file behavior, and the limits of checking committed source references without restoring dependencies.
 
@@ -437,7 +413,7 @@ The sync targets repositories defined in `.github/sync.yml`. Example structure:
 | `radius-project/samples`      | **edge** | Custom branch example        |
 | ...                           | ...      | Add all repositories to sync |
 
-> **Note:** Use `@branch` syntax in `sync.yml` to specify non-default branches (e.g., `radius-project/docs@edge`).
+> **Note:** Use `@branch` syntax in `sync.yml` to target a specific branch (e.g., `radius-project/docs@edge`).
 
 ---
 

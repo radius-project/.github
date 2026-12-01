@@ -58,4 +58,4 @@ To check a real repository, run the **Dependabot Failures** workflow manually wi
 - Only runs of the Dependabot Updates workflow are checked. Problems that stop Dependabot before a run starts, such as an invalid `.github/dependabot.yml`, show up on the repository's **Insights > Dependency graph > Dependabot** page instead.
 - Job logs are read for at most 30 failing updates per run. Others show "See run log" as the error type.
 - Workflow run logs are kept for 90 days at most, and the repository's retention setting can make that shorter.
-- Scheduled and manual runs both need the workflow on the repository's default branch. docs and samples sync to `edge`, which is not their default branch, so their check starts once the next release branch is cut from `edge`.
+- Scheduled and manual runs both need the workflow on the repository's default branch. docs and samples sync to `edge`, their default branch.
