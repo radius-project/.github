@@ -34,7 +34,7 @@ This action keeps code owners for people and lets a GitHub App merge Dependabot 
 | `merge-method` | `merge` | `squash` | `squash`, `merge` or `rebase`. The repository and its rules must allow it. |
 | `hold-labels` | `merge` | none | Comma or newline separated labels (case-insensitive) that keep a pull request from merging. |
 | `eligible` | `mark` | `false` | `true` when your policy allows the update to be merged automatically. |
-| `reason` | `mark` | empty | The policy decision, shown in the record. |
+| `reason` | `mark` | empty | The policy decision, shown in the record and, when the pull request is not eligible, in the comment that explains why. |
 | `dry-run` | both | `false` | Log what would change and change nothing. |
 
 Outputs: `outcome` (`mark`: `skipped`, `stale`, `cleared` or `marked`) and `merged` (`merge`: comma-separated pull requests that were merged).
@@ -91,6 +91,7 @@ sequenceDiagram
 
 1. **Mark.** After your policy decides that an update is allowed, `mark` checks the [guards](#guards) and writes one comment, owned by the App, whose first line is an HMAC-signed marker bound to the pull request and head SHA. A new push changes the head SHA, so the old comment no longer matches. A run for the new commit rewrites it, or removes it when the commit is not eligible.
 2. **Merge.** `merge` lists the open Dependabot pull requests of each repository. For every one with a comment that matches its current head SHA, it checks the guards again and merges with the head SHA as the precondition. GitHub refuses when a required check is pending or failing, or when the branch is behind. The pull request is skipped and tried again on the next run.
+3. **Explain.** When a Dependabot pull request is not eligible, the App keeps one more comment with a single sentence that gives the reason the decision already used, for example `Not eligible for automatic merge: major update.` When `merge` finds a hold or a failed guard on a pull request that still has a current record, the sentence is `Automatic merge is on hold: the pull request has the pr:do-not-merge label.` When GitHub refuses the merge, it quotes the first sentence of GitHub's message (the line after a ruleset's `Repository rule violations found` header when there is one), for example `Automatic merge is on hold: GitHub refused the merge and said Required status check build is expected.`, or says only `GitHub has not allowed the merge yet.` when the response gives no message. Links and mentions are never copied. The record stays in these cases, so the pull request merges once the cause is gone. The comment is rewritten when the reason changes, left alone when it does not, and deleted when the pull request is eligible again, after it has been merged, or when the policy gave no decision for a new commit. A hold comment found without a current record, for example after the manager and merger raced, is removed by the next merge run. A missing or outdated record gets no new comment, because nothing has been decided yet. Dry runs write nothing.
 
 Auto-merge and the merge queue do not honor a ruleset bypass, which is why the merge is an explicit API call and not `gh pr merge --auto`.
 
@@ -108,7 +109,7 @@ The merger also requires that:
 - The pull request is not a draft and has none of the `hold-labels`.
 - No reviewer has requested changes and every review conversation is resolved, because the bypass would otherwise override them.
 
-`mark` additionally requires the workflow to have been triggered by `dependabot[bot]`. Editing the marker invalidates its HMAC; deleting it only prevents that PR from being merged until a fresh eligible run writes a new marker.
+`mark` additionally requires the workflow to have been triggered by `dependabot[bot]`. Editing the marker invalidates its HMAC; deleting it only prevents that PR from being merged until a fresh eligible run writes a new marker. The explanatory comment is never authorization: it has no signature, starts with a different hidden prefix, and `merge` never reads it.
 
 ## Prerequisites
 
@@ -131,7 +132,7 @@ The merger does not resolve repository-specific `PR_STATUS_LABELS` overrides. To
 
 To enroll a repository, make sure it meets the [prerequisites](#prerequisites) and add it to the variable. Existing open PRs need a fresh Dependabot `synchronize` run to receive an eligibility marker; comment `@dependabot rebase` on each eligible PR after enrollment. After upgrading from unsigned markers, also trigger a fresh manager run for each existing eligible PR; old markers are intentionally rejected. To stop merging in a repository, remove it. Open pull requests then wait for a human review again.
 
-The **Dependabot Manager** workflow records eligibility only in the listed repositories. It still approves and enables auto-merge everywhere, so repositories that are not listed behave as before.
+The **Dependabot Manager** workflow records eligibility, and explains why a pull request is not eligible, only in the listed repositories. It still approves and enables auto-merge everywhere, so repositories that are not listed behave as before.
 
 ## Testing
 
