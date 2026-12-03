@@ -1,0 +1,107 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+# docs:
+# - .github/actions/dependabot-merge/README.md
+# - https://github.com/actions/create-github-app-token
+---
+name: Dependabot Merger
+
+on:
+  schedule:
+    # Every 10 minutes. Off the hour, because scheduled runs are delayed or
+    # dropped when GitHub is busy at the top of the hour.
+    - cron: 7-57/10 * * * *
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Only merge in this repository (`owner/repo`). Empty means every repository in the DEPENDABOT_MERGE_REPOSITORIES variable.
+        type: string
+        required: false
+        default: ""
+      dry-run:
+        description: Log what would be merged and merge nothing.
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+# Runs never overlap, so two runs cannot merge the same pull request.
+concurrency:
+  group: dependabot-merger
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    # Scheduled workflows also run in forks, where the secrets do not exist. The
+    # job stays off until the organization variable lists a repository.
+    if: github.repository == 'radius-project/.github' && vars.DEPENDABOT_MERGE_REPOSITORIES != ''
+    name: Merge Dependabot pull requests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The organization variable is the only place that lists the repositories.
+      # Values reach the script through env, never through the script text.
+      - name: Resolve repositories
+        id: repositories
+        env:
+          OWNER: ${{ github.repository_owner }}
+          ENROLLED: ${{ vars.DEPENDABOT_MERGE_REPOSITORIES }}
+          ONLY: ${{ inputs.repository }}
+        run: |
+          mapfile -t enrolled < <(printf '%s' "${ENROLLED}" | tr -s ',[:space:]' '\n' | sed '/^$/d' | sort -fu)
+          selected=()
+          for repo in "${enrolled[@]}"; do
+            owner="${repo%%/*}"
+            if [ "${owner,,}" != "${OWNER,,}" ]; then
+              echo "::error::${repo} is not in ${OWNER}. The App token can only cover one owner."
+              exit 1
+            fi
+            if [ -z "${ONLY}" ] || [ "${repo,,}" = "${ONLY,,}" ]; then
+              selected+=("${repo}")
+            fi
+          done
+          if [ "${#selected[@]}" -eq 0 ]; then
+            echo "::error::No repository to merge in. Check the DEPENDABOT_MERGE_REPOSITORIES variable and the repository input."
+            exit 1
+          fi
+          names=("${selected[@]#*/}")
+          echo "list=$(IFS=,; echo "${selected[*]}")" >> "${GITHUB_OUTPUT}"
+          echo "names=$(IFS=,; echo "${names[*]}")" >> "${GITHUB_OUTPUT}"
+
+      # Scheduled runs cannot read Dependabot secrets, so this uses the same App
+      # credentials stored as organization Actions secrets. The token is limited
+      # to the enrolled repositories; `workflows: write` merges workflow updates.
+      - name: Get App Token
+        id: get-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.DEPENDABOT_MANAGER_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDABOT_MANAGER_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          permission-metadata: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Merge eligible Dependabot pull requests
+        uses: ./.github/actions/dependabot-merge
+        with:
+          mode: merge
+          github-token: ${{ steps.get-token.outputs.token }}
+          app-slug: ${{ steps.get-token.outputs.app-slug }}
+          marker-key: ${{ secrets.DEPENDABOT_MANAGER_BOT_PRIVATE_KEY }}
+          repositories: ${{ steps.repositories.outputs.list }}
+          merge-method: squash
+          # Maintainer holds from the PR status labels automation.
+          hold-labels: |
+            pr:do-not-merge
+            pr:needs-author-response
+          dry-run: ${{ inputs.dry-run && 'true' || 'false' }}

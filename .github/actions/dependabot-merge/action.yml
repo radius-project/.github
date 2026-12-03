@@ -1,0 +1,99 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-action.json
+# docs: ./README.md
+---
+name: Dependabot Merge
+description: Merge Dependabot pull requests through a ruleset bypass once they are eligible and every required check passes.
+author: radius-project
+
+inputs:
+  mode:
+    description: >-
+      `mark` records, in a comment owned by the GitHub App, that the head commit of a Dependabot pull request is eligible.
+      `merge` merges the open Dependabot pull requests that have a current record.
+    required: true
+  github-token:
+    description: >-
+      GitHub App installation token. `mark` needs `pull-requests:write`. `merge` also needs `contents:write`,
+      and `workflows:write` for updates that change workflow files.
+    required: true
+  app-slug:
+    description: Slug of the GitHub App that owns the token. Only comments by `<slug>[bot]` count as a record.
+    required: true
+  marker-key:
+    description: Shared secret used to authenticate eligibility records. Use the same App private key in both modes.
+    required: true
+  eligible:
+    description: "`mark` only. `true` when the Dependabot policy allows automatic management of this update."
+    required: false
+    default: "false"
+  reason:
+    description: "`mark` only. The policy decision, shown in the record."
+    required: false
+    default: ""
+  repositories:
+    description: >-
+      Comma or newline separated `owner/repo` names.
+      `merge` processes these repositories. `mark` does nothing unless the current repository is listed.
+      Empty means the current repository.
+    required: false
+    default: ""
+  merge-method:
+    description: "`merge` only. How to merge: `squash`, `merge` or `rebase`. The repository and its rules must allow the method."
+    required: false
+    default: squash
+  hold-labels:
+    description: "`merge` only. Comma or newline separated labels (case-insensitive) that keep a pull request from merging. Empty means none."
+    required: false
+    default: ""
+  dry-run:
+    description: When `true`, log what would change and change nothing.
+    required: false
+    default: "false"
+
+outputs:
+  outcome:
+    description: "`mark` only. One of `skipped`, `stale`, `cleared`, or `marked`."
+    value: ${{ steps.run.outputs.outcome }}
+  merged:
+    description: "`merge` only. Comma-separated list of the pull requests that were merged."
+    value: ${{ steps.run.outputs.merged }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run Dependabot merge
+      id: run
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        DEPENDABOT_MERGE_ACTION_PATH: ${{ github.action_path }}
+        # Composite actions do not pass their inputs to steps, so map them to the
+        # INPUT_* names that core.getInput() reads. Keep the hyphens.
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_APP-SLUG: ${{ inputs.app-slug }}
+        INPUT_MARKER-KEY: ${{ inputs.marker-key }}
+        INPUT_ELIGIBLE: ${{ inputs.eligible }}
+        INPUT_REASON: ${{ inputs.reason }}
+        INPUT_REPOSITORIES: ${{ inputs.repositories }}
+        INPUT_MERGE-METHOD: ${{ inputs.merge-method }}
+        INPUT_HOLD-LABELS: ${{ inputs.hold-labels }}
+        INPUT_DRY-RUN: ${{ inputs.dry-run }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const actionPath = process.env.DEPENDABOT_MERGE_ACTION_PATH
+          const { default: run } = await import(
+            `${actionPath}/dependabot-merge.mjs`
+          )
+          const result = await run({ github, context, core }, {
+            mode: core.getInput('mode'),
+            appSlug: core.getInput('app-slug'),
+            markerKey: core.getInput('marker-key'),
+            eligible: core.getInput('eligible'),
+            reason: core.getInput('reason'),
+            repositories: core.getInput('repositories'),
+            mergeMethod: core.getInput('merge-method'),
+            holdLabels: core.getInput('hold-labels'),
+            dryRun: core.getInput('dry-run')
+          })
+          core.setOutput('outcome', result.outcome ?? '')
+          core.setOutput('merged', (result.merged ?? []).join(','))
