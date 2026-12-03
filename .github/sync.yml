@@ -383,6 +383,12 @@ group:
               directory: /src/aws-type-downloader
             - type: npm
               directory: /src/aws-type-generator
+              # ts-jest does not support TypeScript 7. Remove once
+              # radius-project/bicep-types-aws#399 moves off ts-jest.
+              ignore:
+                - dependency-name: typescript
+                  update-types:
+                    - version-update:semver-major
 
   - repos: |
       radius-project/radius
