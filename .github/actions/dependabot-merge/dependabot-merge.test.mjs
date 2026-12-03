@@ -38,11 +38,26 @@ const APP = "radius-dependabot-manager";
 const MARKER_KEY = "the same secret in mark and merge";
 const IDENTITY = { owner: "o", repo: "r", number: 7 };
 const HOLD_LABELS = "pr:do-not-merge,\npr:needs-author-response";
+const QUEUE_RULES = [
+  { type: "merge_queue" },
+  { type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci", integration_id: 42 }] } }
+];
+const CI = {
+  __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS",
+  isRequired: true, checkSuite: { app: { databaseId: 42 } }
+};
+const HUMAN_REVIEW = {
+  state: "APPROVED",
+  author: { login: "reviewer", __typename: "User" },
+  authorCanPushToRepository: true,
+  commit: { oid: SHA }
+};
 
 function pull(overrides = {}) {
   return {
     number: 7,
     draft: false,
+    mergeable: "MERGEABLE",
     labels: [],
     commits: 1,
     user: { login: "dependabot[bot]", type: "Bot" },
@@ -62,10 +77,17 @@ function botCommit(overrides = {}) {
   };
 }
 
-function appComment(id, sha, login = `${APP}[bot]`, type = "Bot") {
+function appComment(
+  id,
+  sha,
+  login = `${APP}[bot]`,
+  type = "Bot",
+  updatedAt = "2026-01-01T00:00:00Z"
+) {
   return {
     id,
     user: { login, type },
+    updated_at: updatedAt,
     body: buildMarker(sha, "eligible", IDENTITY, MARKER_KEY)
   };
 }
@@ -100,26 +122,80 @@ function fakeGitHub({
   mergeMessage,
   graphqlPages,
   repoError,
-  listError
+  listError,
+  rules = [],
+  rulePage,
+  queuePull = {},
+  checks = [CI],
+  checkSha = SHA,
+  checkPage,
+  enqueueError,
+  enqueuePayload = { mergeQueueEntry: { id: "entry" } },
+  mergeQueueEnabled,
+  queueConfigError,
+  timelineRemoval,
+  statusApps = { "test-app": 42 }
 } = {}) {
+  const queueEnabled = mergeQueueEnabled ?? rules.some((rule) => rule.type === "merge_queue");
   const state = {
     comments: [...comments],
     writes: [],
     merges: [],
+    ruleRequests: [],
     listed: [],
     refusal: mergeStatus ? { status: mergeStatus, message: mergeMessage } : null,
     activityCalls: 0,
     graphqlCursors: [],
+    appLookups: [],
     nextId: 1000
   };
   const github = {
     state,
-    paginate: async (method, params) => (await method(params)).data,
-    request: async () => {
+    paginate: async (method, params) => {
+      if (typeof method === "string") {
+        return rules;
+      }
+      return (await method(params)).data;
+    },
+    request: async (route, params) => {
+      if (route === "GET /repos/{owner}/{repo}/rules/branches/{branch}") {
+        state.ruleRequests.push(params);
+        return rulePage ? rulePage(params) : { data: rules, headers: {} };
+      }
+      assert.equal(route, "GET /repos/{owner}/{repo}/activity");
       state.activityCalls += 1;
       return { data: typeof activity === "function" ? activity(state.activityCalls) : activity };
     },
-    graphql: async (_query, { cursor }) => {
+    graphql: async (query, { cursor, number, pullRequestId, expectedHeadOid }) => {
+      if (query.includes("mutation Enqueue")) {
+        assert.match(query, /enqueuePullRequest\(input: \{ pullRequestId: \$pullRequestId, expectedHeadOid: \$expectedHeadOid \}\)/u);
+        state.writes.push({ enqueue: pullRequestId, expectedHeadOid });
+        if (enqueueError) throw enqueueError;
+        return { enqueuePullRequest: enqueuePayload };
+      }
+      if (query.includes("query QueueAdmission")) {
+        return { repository: { pullRequest: {
+          id: `PR_${number}`, headRefOid: SHA, baseRefName: "main", baseRefOid: OLD_SHA,
+          author: { login: "dependabot[bot]", __typename: "Bot" },
+          baseRef: { branchProtectionRule: null },
+          isInMergeQueue: false, isMergeQueueEnabled: queueEnabled, reviewDecision: "APPROVED",
+          timelineItems: { nodes: timelineRemoval ? [timelineRemoval] : [] },
+          ...(typeof queuePull === "function" ? queuePull(number) : queuePull)
+        } } };
+      }
+      if (query.includes("query QueueConfiguration")) {
+        if (queueConfigError) {
+          throw queueConfigError;
+        }
+        return { repository: { pullRequest: { baseRefName: "main", isMergeQueueEnabled: queueEnabled } } };
+      }
+      if (query.includes("statusCheckRollup")) {
+        return { repository: { pullRequest: { commits: { nodes: [{ commit: {
+          oid: checkSha, statusCheckRollup: { contexts: { nodes: checks, pageInfo: { hasNextPage: false } } },
+          ...checkPage?.(cursor)
+        } }] } } } };
+      }
+      assert.match(query, /latestOpinionatedReviews/u);
       state.graphqlCursors.push(cursor);
       if (graphqlPages) {
         return graphqlPages[cursor ?? "first"];
@@ -127,6 +203,8 @@ function fakeGitHub({
       return {
         repository: {
           pullRequest: {
+            baseRefOid: OLD_SHA,
+            headRefOid: SHA,
             latestOpinionatedReviews: {
               nodes: reviews,
               pageInfo: { hasNextPage: false, endCursor: null }
@@ -137,13 +215,30 @@ function fakeGitHub({
       };
     },
     rest: {
+      apps: {
+        getBySlug: async ({ app_slug }) => {
+          state.appLookups.push(app_slug);
+          const id = statusApps[app_slug];
+          if (id == null) {
+            throw Object.assign(new Error(`App ${app_slug} not found`), { status: 404 });
+          }
+          return { data: { id } };
+        }
+      },
       repos: {
         get: async ({ repo }) => {
           if (repo === repoError) {
             throw new Error(`repository ${repo} unavailable`);
           }
           return { data: { default_branch: "main" } };
-        }
+        },
+        getContent: async () => ({
+          data: {
+            type: "file",
+            encoding: "base64",
+            content: Buffer.from("* @o/core\n").toString("base64")
+          }
+        })
       },
       pulls: {
         list: async ({ owner, repo }) => {
@@ -156,6 +251,7 @@ function fakeGitHub({
         get: async ({ pull_number }) => ({ data: pulls.find((p) => p.number === pull_number) }),
         listCommits: async () => ({ data: commits }),
         merge: async (params) => {
+          state.writes.push({ merge: params.pull_number, sha: params.sha });
           if (state.refusal) {
             const { status, message } = state.refusal;
             // Like Octokit, the error message adds the error list and a link to the response message.
@@ -169,10 +265,12 @@ function fakeGitHub({
         }
       },
       issues: {
-        listComments: async () => ({ data: state.comments }),
-        createComment: async ({ body }) => {
+        listComments: async ({ issue_number }) => ({
+          data: state.comments.filter((c) => (c.issue_number ?? 7) === issue_number)
+        }),
+        createComment: async ({ issue_number, body }) => {
           state.writes.push("create");
-          state.comments.push({ id: state.nextId++, user: { login: `${APP}[bot]`, type: "Bot" }, body });
+          state.comments.push({ id: state.nextId++, issue_number, user: { login: `${APP}[bot]`, type: "Bot" }, body });
           return { data: {} };
         },
         updateComment: async ({ comment_id, body }) => {
@@ -211,7 +309,7 @@ function markContext(overrides = {}) {
   return {
     repo: { owner: "o", repo: "r" },
     actor: "dependabot[bot]",
-    payload: { pull_request: { number: 7, head: { sha: SHA } } },
+    payload: { pull_request: { number: 7, head: { sha: SHA }, base: { ref: "main" } } },
     ...overrides
   };
 }
@@ -246,6 +344,10 @@ function merge(github, options = {}) {
       ...options
     }
   ).then((result) => ({ result, core }));
+}
+
+function route(github, repositories = "o/r") {
+  return run({ github, context: markContext(), core: fakeCore() }, { mode: "route", repositories });
 }
 
 test("repositories are owner/repo names, de-duplicated and matched case-insensitively", () => {
@@ -516,8 +618,9 @@ test("mark refuses pull requests from other authors, forks and other branches", 
     { head: { ...pull().head, ref: "feature/x" } },
     { base: { ref: "release/1.0", repo: { full_name: "o/r", default_branch: "main" } } }
   ]) {
-    const github = fakeGitHub({ pulls: [pull(overrides)] });
-    const { result } = await mark(github);
+    const pr = pull(overrides);
+    const github = fakeGitHub({ pulls: [pr] });
+    const { result } = await mark(github, {}, markContext({ payload: { pull_request: pr } }));
     assert.equal(result.outcome, "cleared");
     assert.deepEqual(markers(github), []);
   }
@@ -545,6 +648,271 @@ test("merge squash-merges an eligible pull request pinned to its head SHA", asyn
     { owner: "o", repo: "r", pull_number: 7, merge_method: "squash", sha: SHA }
   ]);
   assert.deepEqual(core.calls.failed, []);
+});
+
+test("the manager reports a queue only on enrolled branches, including a rule on the next page", async () => {
+  const github = fakeGitHub({
+    rulePage: ({ page }) => page === 1
+      ? { data: [{ type: "deletion" }], headers: { link: '<url?page=2>; rel="next"' } }
+      : { data: QUEUE_RULES, headers: {} }
+  });
+  assert.equal((await route(github)).queueRequired, true);
+  assert.deepEqual(github.state.writes, []);
+  assert.deepEqual(github.state.ruleRequests.map(({ branch, page }) => [branch, page]), [["main", 1], ["main", 2]]);
+  const outside = fakeGitHub({ rules: QUEUE_RULES });
+  assert.equal((await route(outside, "o/other")).queueRequired, false);
+  assert.deepEqual(outside.state.ruleRequests, []);
+  assert.equal((await route(fakeGitHub())).queueRequired, false);
+});
+
+test("effective queue detection catches classic-only queues in both routing paths", async () => {
+  const classic = fakeGitHub({ mergeQueueEnabled: true });
+  assert.equal((await route(classic)).queueRequired, true);
+
+  const scheduled = fakeGitHub({
+    rules: [QUEUE_RULES[1]],
+    pulls: [pull()],
+    comments: [appComment(1, SHA)],
+    reviews: [HUMAN_REVIEW],
+    mergeQueueEnabled: true
+  });
+  const outside = await merge(scheduled);
+  assert.match(outside.result.results[0].detail, /manual queue handoff/u);
+  assert.deepEqual(scheduled.state.writes, []);
+
+  const pilot = fakeGitHub({
+    rules: [QUEUE_RULES[1]],
+    pulls: [pull()],
+    comments: [appComment(1, SHA)],
+    reviews: [HUMAN_REVIEW],
+    mergeQueueEnabled: true
+  });
+  const admitted = await merge(pilot, { queueRepositories: "o/r" });
+  assert.equal(admitted.result.results[0].outcome, "queued", admitted.result.results[0].detail);
+  assert.deepEqual(pilot.state.writes, [{ enqueue: "PR_7", expectedHeadOid: SHA }]);
+});
+
+function twoEligible(setup = {}) {
+  const comments = [7, 8].map((number) => ({
+    ...appComment(number, SHA),
+    issue_number: number,
+    body: buildMarker(SHA, "eligible", { ...IDENTITY, number }, MARKER_KEY)
+  }));
+  return fakeGitHub({
+    rules: QUEUE_RULES, reviews: [HUMAN_REVIEW], pulls: [pull({ number: 8 }), pull()], comments, ...setup
+  });
+}
+
+test("queue pilot hands one approved head to GitHub without writing the branch or marker", async () => {
+  const github = twoEligible();
+  const { result } = await merge(github, { queueRepositories: "O/R" });
+  assert.deepEqual(github.state.writes, [{ enqueue: "PR_7", expectedHeadOid: SHA }]);
+  assert.equal(result.results[0].outcome, "queued");
+  assert.deepEqual(result.merged, []);
+
+  const outside = twoEligible();
+  assert.match((await merge(outside)).result.results[0].detail, /manual queue handoff/u);
+  assert.deepEqual(outside.state.writes, []);
+
+  const ordinary = twoEligible({ rules: [] });
+  const legacy = await merge(ordinary, { queueRepositories: "o/r" });
+  assert.deepEqual(legacy.result.merged, ["o/r#8", "o/r#7"]);
+  assert.deepEqual(ordinary.state.writes, [{ merge: 8, sha: SHA }, { merge: 7, sha: SHA }]);
+});
+
+test("queue admission waits for real review, current eligibility and provider-matched checks", async () => {
+  for (const [setup, detail, expectedWrites = []] of [
+    [{ reviews: [{ state: "APPROVED", author: { login: `${APP}[bot]`, __typename: "Bot" } }] }, /approval/u],
+    [{ reviews: [{ ...HUMAN_REVIEW, authorCanPushToRepository: false }] }, /approval/u],
+    [{ queuePull: { reviewDecision: "REVIEW_REQUIRED" } }, /approval/u],
+    [{ queuePull: { reviewDecision: null } }, /approval/u],
+    [{ reviews: [{ ...HUMAN_REVIEW, state: "DISMISSED" }] }, /approval/u],
+    [{ reviews: [{ ...HUMAN_REVIEW, state: "CHANGES_REQUESTED" }] }, /requested changes/u, ["create", "create"]],
+    [{ comments: [appComment(1, OLD_SHA)], pulls: [pull()] }, /older commit/u],
+    [{ queuePull: { headRefOid: OLD_SHA } }, /changed/u],
+    [{ checkSha: OLD_SHA }, /required checks/u],
+    [{ checks: [] }, /required checks/u],
+    [{ checks: [{ ...CI, status: "IN_PROGRESS", conclusion: null }] }, /required checks/u],
+    [{ checks: [{ ...CI, conclusion: "FAILURE" }] }, /required checks/u],
+    [{ checks: [{ ...CI, checkSuite: { app: { databaseId: 123 } } }] }, /required checks/u],
+    [{ queuePull: { isInMergeQueue: true } }, /already in/u],
+    [{ activity: [{ after: SHA, actor: { login: `${APP}[bot]` } }] }, /was pushed by/u, ["create", "create"]]
+  ]) {
+    const github = twoEligible(setup);
+    const { result } = await merge(github, { queueRepositories: "o/r" });
+    assert.match(result.results[0].detail, detail);
+    assert.deepEqual(github.state.writes, expectedWrites);
+  }
+});
+
+test("queue handoff clears a resolved hold notice without changing the eligibility marker", async () => {
+  const held = pull({ labels: [{ name: "pr:do-not-merge" }] });
+  const marker = appComment(1, SHA);
+  const github = twoEligible({ pulls: [held], comments: [marker] });
+  const options = { queueRepositories: "o/r" };
+  await merge(github, options);
+  assert.deepEqual(sentences(github), ["Automatic merge is on hold: the pull request has the pr:do-not-merge label."]);
+
+  held.labels = [];
+  github.state.writes.length = 0;
+  await merge(github, { ...options, dryRun: true });
+  assert.deepEqual(github.state.writes, []);
+  const { result } = await merge(github, options);
+  assert.equal(result.results[0].outcome, "queued");
+  assert.deepEqual(github.state.writes, ["delete", { enqueue: "PR_7", expectedHeadOid: SHA }]);
+  assert.deepEqual(github.state.comments, [marker]);
+});
+
+test("a null aggregate review decision is inferred only from current authorized ruleset approvals", async () => {
+  const rules = [
+    ...QUEUE_RULES,
+    {
+      type: "pull_request",
+      parameters: {
+        required_approving_review_count: 1,
+        require_code_owner_review: true,
+        require_last_push_approval: false,
+        required_reviewers: []
+      }
+    }
+  ];
+  const codeOwnerReview = {
+    ...HUMAN_REVIEW,
+    onBehalfOf: {
+      totalCount: 1,
+      nodes: [{ slug: "core", organization: { login: "o" } }]
+    }
+  };
+  const github = twoEligible({
+    rules,
+    queuePull: { reviewDecision: null },
+    reviews: [codeOwnerReview]
+  });
+  const { result, core } = await merge(github, { queueRepositories: "o/r" });
+  assert.equal(result.results[0].outcome, "queued", result.results[0].detail);
+  assert.deepEqual(github.state.writes, [{ enqueue: "PR_7", expectedHeadOid: SHA }]);
+});
+
+test("pinned commit-status checks pass only when their creating App matches", async () => {
+  const status = {
+    __typename: "StatusContext",
+    context: "ci",
+    state: "SUCCESS",
+    isRequired: true,
+    creator: { __typename: "Bot", login: "test-app[bot]" }
+  };
+  const accepted = twoEligible({ checks: [status] });
+  const { result } = await merge(accepted, { queueRepositories: "o/r" });
+  assert.equal(result.results[0].outcome, "queued");
+  assert.deepEqual(accepted.state.appLookups, ["test-app"]);
+
+  const rejected = twoEligible({ checks: [status], statusApps: { "test-app": 99 } });
+  const mismatch = await merge(rejected, { queueRepositories: "o/r" });
+  assert.match(mismatch.result.results[0].detail, /required checks/u);
+  assert.deepEqual(rejected.state.writes, []);
+});
+
+test("known conflicts and failed merge-group heads do not consume queue admission", async () => {
+  const conflict = fakeGitHub({
+    rules: QUEUE_RULES,
+    pulls: [pull({ mergeable: "CONFLICTING" })],
+    comments: [appComment(1, SHA)],
+    reviews: [HUMAN_REVIEW]
+  });
+  const conflictResult = await merge(conflict, { queueRepositories: "o/r" });
+  assert.match(conflictResult.result.results[0].detail, /merge conflicts/u);
+  assert.deepEqual(conflict.state.writes, []);
+
+  const removal = { reason: "failed_checks", createdAt: "2026-02-01T00:00:00Z" };
+  const failedHead = fakeGitHub({
+    rules: QUEUE_RULES,
+    comments: [appComment(1, SHA)],
+    reviews: [HUMAN_REVIEW],
+    timelineRemoval: removal
+  });
+  const failedResult = await merge(failedHead, { queueRepositories: "o/r" });
+  assert.match(failedResult.result.results[0].detail, /new Dependabot head/u);
+  assert.deepEqual(failedHead.state.writes, []);
+
+  const newHead = fakeGitHub({
+    rules: QUEUE_RULES,
+    comments: [appComment(1, SHA, `${APP}[bot]`, "Bot", "2026-02-02T00:00:00Z")],
+    reviews: [HUMAN_REVIEW],
+    timelineRemoval: removal
+  });
+  const retryResult = await merge(newHead, { queueRepositories: "o/r" });
+  assert.equal(retryResult.result.results[0].outcome, "queued");
+});
+
+test("dry run and failure never advance to another queue mutation or fall back to merge", async () => {
+  const preview = twoEligible();
+  const { result } = await merge(preview, { queueRepositories: "o/r", dryRun: true });
+  assert.deepEqual(result.results.map((r) => r.outcome), ["would-queue"]);
+  assert.deepEqual(preview.state.writes, []);
+
+  for (const [setup, outcome] of [
+    [{ enqueueError: Object.assign(new Error("not ready"), { errors: [{ type: "UNPROCESSABLE" }] }) }, "refused"],
+    [{ enqueueError: new Error("connection lost after submission") }, "error"],
+    [{ enqueuePayload: {} }, "error"]
+  ]) {
+    const github = twoEligible(setup);
+    const attempt = await merge(github, { queueRepositories: "o/r" });
+    assert.deepEqual(attempt.result.results.map((r) => r.outcome), [outcome]);
+    assert.deepEqual(github.state.writes, [{ enqueue: "PR_7", expectedHeadOid: SHA }]);
+    assert.equal(attempt.core.calls.failed.length, outcome === "error" ? 1 : 0);
+  }
+});
+
+test("an already queued or unapproved PR does not block the next eligible candidate", async () => {
+  for (const waiting of [{ isInMergeQueue: true }, { reviewDecision: "REVIEW_REQUIRED" }]) {
+    const github = twoEligible({ queuePull: (n) => n === 7 ? waiting : {} });
+    const { result } = await merge(github, { queueRepositories: "o/r" });
+    assert.deepEqual(result.results.map((r) => [r.where, r.outcome]), [["o/r#7", "skipped"], ["o/r#8", "queued"]]);
+    assert.deepEqual(github.state.writes, [{ enqueue: "PR_8", expectedHeadOid: SHA }]);
+  }
+});
+
+test("checks from different head SHAs cannot be combined across rollup pages", async () => {
+  const github = twoEligible({
+    checkPage: (cursor) => cursor ? { oid: OLD_SHA } : {
+      statusCheckRollup: { contexts: { nodes: [CI], pageInfo: { hasNextPage: true, endCursor: "next" } } }
+    }
+  });
+  const { result } = await merge(github, { queueRepositories: "o/r" });
+  assert.ok(result.results.every((r) => r.outcome === "skipped" && /required checks/u.test(r.detail)));
+  assert.deepEqual(github.state.writes, []);
+});
+
+test("incomplete or inaccessible rule discovery never authorizes a direct merge or per-PR auto-merge", async () => {
+  for (const rulePage of [
+    () => ({ data: [{}], headers: {} }),
+    ({ page }) => {
+      if (page === 1) return { data: [], headers: { link: '<more>; rel="next"' } };
+      throw Object.assign(new Error("rules unavailable"), { status: 409 });
+    }
+  ]) {
+    const github = twoEligible({ rulePage });
+    const { result, core } = await merge(github);
+    assert.equal(result.results[0].outcome, "error");
+    assert.equal(core.calls.failed.length, 1);
+    assert.deepEqual(github.state.writes, []);
+    await assert.rejects(route(github), /rules/u);
+    assert.deepEqual(github.state.writes, []);
+  }
+});
+
+test("inaccessible effective queue state fails closed in both routing paths", async () => {
+  const error = new Error("effective queue state unavailable");
+  await assert.rejects(route(fakeGitHub({ queueConfigError: error })), /effective queue state unavailable/u);
+
+  const github = fakeGitHub({
+    rules: [QUEUE_RULES[1]],
+    queueConfigError: error,
+    comments: [appComment(1, SHA)]
+  });
+  const { result } = await merge(github, { queueRepositories: "o/r" });
+  assert.equal(result.results[0].outcome, "error");
+  assert.deepEqual(github.state.writes, []);
 });
 
 test("merge only skips a pull request that is not ready", async () => {
@@ -660,10 +1028,11 @@ test("merge says why GitHub refused it, in plain words and without repeating its
     "Automatic merge is on hold: GitHub refused the merge and said Required status check build is expected."
   ]);
   assert.equal(markers(github).length, 1);
-  assert.deepEqual(github.state.writes, ["create"]);
+  const attempt = { merge: 7, sha: SHA };
+  assert.deepEqual(github.state.writes, [attempt, "create"]);
 
   await merge(github);
-  assert.deepEqual(github.state.writes, ["create"]);
+  assert.deepEqual(github.state.writes, [attempt, "create", attempt]);
 });
 
 test("merge does not invent a cause when GitHub gives none, and never leaks the raw error", async () => {
@@ -690,7 +1059,7 @@ test("merge turns a hold note into the refusal in place, and removes the note on
   held.labels = [];
   github.state.writes.length = 0;
   await merge(github);
-  assert.deepEqual(github.state.writes, ["update"]);
+  assert.deepEqual(github.state.writes, [{ merge: 7, sha: SHA }, "update"]);
   assert.deepEqual(sentences(github), [
     "Automatic merge is on hold: GitHub refused the merge and said Pull Request is not mergeable."
   ]);
@@ -701,7 +1070,7 @@ test("merge turns a hold note into the refusal in place, and removes the note on
   github.state.writes.length = 0;
   const { result } = await merge(github);
   assert.deepEqual(result.merged, ["o/r#7"]);
-  assert.deepEqual(github.state.writes, ["delete"]);
+  assert.deepEqual(github.state.writes, [{ merge: 7, sha: SHA }, "delete"]);
   assert.deepEqual(sentences(github), []);
   assert.equal(markers(github).length, 1);
 });

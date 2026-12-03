@@ -15,22 +15,25 @@ limitations under the License.
 */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { hasPassingRequiredChecks, MERGE_QUEUE_HEADERS } from "../shared/required-checks.mjs";
+import { inferRulesetReviewDecision } from "../shared/reviews.mjs";
 
 // Dependabot pull requests cannot satisfy a code-owner review, because a GitHub
 // App is never a code owner. Instead, the App is a bypass actor of a ruleset that
 // holds only the pull request review rule, and it merges eligible pull requests
 // itself. Every other rule (required checks, signatures, linear history) still
-// applies to it. Auto-merge and the merge queue ignore ruleset bypass, so the
-// merge has to be an explicit API call.
+// applies to it. On branches requiring a merge queue, never use that bypass:
+// only GitHub can test and land a candidate against the latest base atomically.
 //
-// Two modes:
+// Three modes:
+//   route  Keeps per-PR auto-merge off enrolled queue branches.
 //   mark   Runs in the pull request workflow. Decides whether the head commit is
 //          eligible and records that in a comment owned by the App, bound to
 //          the exact head SHA.
 //   merge  Runs on a schedule. Merges open Dependabot pull requests whose
 //          comment still matches their head SHA and that pass the checks again.
 //
-// Both modes also keep one short comment on a Dependabot pull request that says
+// Mark and merge also keep one short comment on a Dependabot pull request that says
 // why it is not eligible or is on hold. That comment is only a note for people:
 // it has no signature, never matches the marker pattern, and is never read as a
 // decision.
@@ -104,7 +107,7 @@ export function buildMarker(sha, reason, identity, markerKey) {
   const signature = markerSignature(sha, identity, markerKey);
   return [
     `${MARKER_PREFIX}${sha} signature=${signature} -->`,
-    `Eligible for automatic merge at \`${sha.slice(0, 7)}\` (${text}). It merges once every required check passes, and a new push removes the eligibility.`
+    `Eligible for automatic processing at \`${sha.slice(0, 7)}\` (${text}). A new push invalidates this record.`
   ].join("\n");
 }
 
@@ -290,6 +293,7 @@ export async function findRecords(
     .map((c) => ({
       id: c.id,
       body: c.body,
+      updatedAt: c.updated_at,
       sha: parseMarker(c.body, { owner, repo, number }, markerKey)
     }))
     .filter(
@@ -321,6 +325,44 @@ async function recordNotice(github, { owner, repo, pr }, notices, body) {
   } else {
     await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
   }
+}
+
+async function branchRules(github, owner, repo, branch) {
+  const rules = [];
+  for (let page = 1; ; page += 1) {
+    // Do not normalize a 409 (or any failed lookup) to an empty list: an
+    // authoritative absence of merge_queue is what permits a direct merge.
+    const { data, headers } = await github.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", {
+      owner, repo, branch, page, per_page: 100
+    });
+    if (!headers || !Array.isArray(data) || data.some((rule) => typeof rule?.type !== "string" || !rule.type.trim())) {
+      throw new Error(`Invalid branch rules for ${owner}/${repo}:${branch}`);
+    }
+    rules.push(...data);
+    if (data.length < 100 && !headers.link?.includes('rel="next"')) {
+      return rules;
+    }
+  }
+}
+
+const requiresQueue = (rules) => rules.some((rule) => rule.type === "merge_queue");
+
+async function isMergeQueueEnabled(github, owner, repo, number, base) {
+  const response = await github.graphql(`query QueueConfiguration($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        baseRefName isMergeQueueEnabled
+      }
+    }
+  }`, { owner, repo, number, headers: MERGE_QUEUE_HEADERS });
+  const pull = response.repository?.pullRequest;
+  if (!pull || typeof pull.isMergeQueueEnabled !== "boolean" || !pull.baseRefName) {
+    throw new Error(`Invalid merge-queue response for ${owner}/${repo}#${number}`);
+  }
+  if (pull.baseRefName !== base) {
+    throw new Error(`The base branch changed while checking merge-queue state for ${owner}/${repo}#${number}`);
+  }
+  return pull.isMergeQueueEnabled;
 }
 
 export async function markEligibility({ github, context, core }, options) {
@@ -406,7 +448,12 @@ const REVIEW_QUERY = `query ($owner: String!, $repo: String!, $number: Int!, $cu
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       latestOpinionatedReviews(first: 100, after: $cursor) {
-        nodes { state author { login } }
+        nodes {
+          state
+          author { login __typename }
+          authorCanPushToRepository
+          commit { oid }
+        }
         pageInfo { hasNextPage endCursor }
       }
       reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage } }
@@ -452,8 +499,83 @@ async function getReviewState(github, { owner, repo, number }) {
   return { latestReviews: { nodes: reviews }, reviewThreads };
 }
 
-// Decides one open pull request and returns { outcome, detail }, where outcome is
-// "merged" or "skipped". Unexpected failures throw.
+async function enqueueOne(github, { owner, repo, pr, marker, review, rules, core, dryRun }) {
+  const number = pr.number;
+  const response = await github.graphql(`query QueueAdmission($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        id headRefOid baseRefName baseRefOid author { login __typename }
+        isInMergeQueue isMergeQueueEnabled reviewDecision
+        baseRef { branchProtectionRule {
+          requiredStatusChecks { context app { databaseId } }
+          requiredStatusCheckContexts
+        } }
+        timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+          nodes { ... on RemovedFromMergeQueueEvent { reason createdAt } }
+        }
+      }
+    }
+  }`, { owner, repo, number, headers: MERGE_QUEUE_HEADERS });
+  const pull = response.repository.pullRequest;
+  if (!pull?.id || typeof pull.isInMergeQueue !== "boolean" || typeof pull.isMergeQueueEnabled !== "boolean") {
+    throw new Error(`Invalid queue admission response for ${owner}/${repo}#${number}`);
+  }
+  if (pull.headRefOid !== pr.head.sha || pull.baseRefName !== pr.base.ref || !pull.isMergeQueueEnabled) {
+    return { outcome: "skipped", detail: "the head or base changed while checking queue admission" };
+  }
+  if (pull.isInMergeQueue) {
+    return { outcome: "skipped", detail: "already in the merge queue" };
+  }
+  const humanApproved = review.latestReviews.nodes.some((r) =>
+    r.state === "APPROVED" &&
+    r.author?.__typename === "User" &&
+    r.authorCanPushToRepository === true &&
+    r.commit?.oid === pr.head.sha
+  );
+  const reviewDecision = pull.reviewDecision === null
+    ? await inferRulesetReviewDecision(github, core, owner, repo, number, pull)
+    : pull.reviewDecision;
+  if (reviewDecision !== "APPROVED" || !humanApproved) {
+    return { outcome: "skipped", detail: "waiting for required human/code-owner approval" };
+  }
+  const removal = pull.timelineItems?.nodes?.[0];
+  if (
+    removal?.reason?.toLowerCase() === "failed_checks" &&
+    (!Number.isFinite(Date.parse(marker.updatedAt)) ||
+      Date.parse(removal.createdAt) >= Date.parse(marker.updatedAt))
+  ) {
+    return {
+      outcome: "skipped",
+      detail: "the current head was removed after failed merge-group checks; a new Dependabot head is required before automatic retry",
+      queue: true
+    };
+  }
+  if (!await hasPassingRequiredChecks(github, owner, repo, number, pull, rules, pr.head.sha)) {
+    return { outcome: "skipped", detail: `required checks have not passed on eligible head ${pr.head.sha}`, queue: true };
+  }
+  if (dryRun) {
+    return { outcome: "would-queue", detail: `dry run: would enqueue ${pr.head.sha}; GitHub has not admitted it`, queue: true };
+  }
+  // Admission enforces the real review/check rules again. Never use a direct
+  // merge, jump the queue or edit the branch/marker if GitHub refuses.
+  try {
+    const data = await github.graphql(`mutation Enqueue($pullRequestId: ID!, $expectedHeadOid: GitObjectID!) {
+      enqueuePullRequest(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid }) {
+        mergeQueueEntry { id }
+      }
+    }`, { pullRequestId: pull.id, expectedHeadOid: pr.head.sha, headers: MERGE_QUEUE_HEADERS });
+    if (!data.enqueuePullRequest?.mergeQueueEntry?.id) {
+      throw new Error("GitHub did not confirm a merge queue entry");
+    }
+    return { outcome: "queued", detail: `enqueued ${pr.head.sha}; waiting for merge-group checks`, queue: true };
+  } catch (error) {
+    if (error.errors?.length && error.errors.every((e) => e.type === "UNPROCESSABLE")) {
+      return { outcome: "refused", detail: `GitHub refused queue admission: ${error.message}`, queue: true };
+    }
+    throw error;
+  }
+}
+
 async function mergeOne(
   github,
   {
@@ -464,7 +586,12 @@ async function mergeOne(
     markerKey,
     dryRun,
     mergeMethod,
-    holdLabels
+    holdLabels,
+    rules,
+    queueRequired,
+    queueRepositories,
+    core,
+    base
   }
 ) {
   const { markers, notices } = await findRecords(github, {
@@ -494,12 +621,12 @@ async function mergeOne(
 
   // The list response omits the commit count, so read the full pull request.
   const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: summary.number });
-  if (pr.head.sha !== marker.sha) {
-    return { outcome: "skipped", detail: "the head commit changed while checking" };
+  if (pr.head.sha !== marker.sha || pr.base.ref !== base) {
+    return { outcome: "skipped", detail: "the head commit or base branch changed while checking" };
   }
+  const queue = queueRequired || await isMergeQueueEnabled(github, owner, repo, pr.number, base);
   // A hold, a failed guard or a refusal by GitHub is explained on the pull
-  // request while the marker stays, so it merges once the cause is gone. The
-  // note is removed only after the merge succeeds.
+  // request while the marker stays, so it can proceed once the cause is gone.
   const explain = async (reason) => {
     if (!dryRun) {
       await recordNotice(github, { owner, repo, pr }, notices, buildNotice(ON_HOLD, reason));
@@ -510,6 +637,16 @@ async function mergeOne(
     const reason = pr.draft ? "the pull request is a draft" : holds[0];
     await explain(reason);
     return { outcome: "skipped", detail: reason };
+  }
+  if (queue && !isListed(queueRepositories, `${owner}/${repo}`)) {
+    return {
+      outcome: "skipped",
+      detail: "merge queue required; outside the scheduled admission pilot (manual queue handoff)",
+      queue: true
+    };
+  }
+  if (queue && pr.mergeable === "CONFLICTING") {
+    return { outcome: "skipped", detail: "the pull request has merge conflicts", queue: true };
   }
   const review = await getReviewState(github, {
     owner,
@@ -525,6 +662,16 @@ async function mergeOne(
     return { outcome: "skipped", detail: problems.join("; ") };
   }
 
+  if (queue) {
+    // The local holds have cleared. Queue-specific waits are reported in the
+    // run summary, and GitHub, not this scheduler, will perform the merge.
+    if (!dryRun) {
+      await deleteComments(github, { owner, repo }, notices);
+    }
+    return enqueueOne(github, {
+      owner, repo, pr, marker, review, rules, core, dryRun
+    });
+  }
   if (dryRun) {
     return {
       outcome: "skipped",
@@ -563,6 +710,7 @@ export async function mergeEligible({ github, context, core }, options) {
   const mergeMethod = parseMergeMethod(options.mergeMethod);
   const holdLabels = parseList(options.holdLabels, /[\n,]+/u);
   const listed = parseRepositories(options.repositories);
+  const queueRepositories = parseRepositories(options.queueRepositories);
   const repositories = listed.length > 0 ? listed : [`${context.repo.owner}/${context.repo.repo}`];
 
   const results = [];
@@ -570,6 +718,14 @@ export async function mergeEligible({ github, context, core }, options) {
     const [owner, repo] = fullName.split("/");
     try {
       const { data: info } = await github.rest.repos.get({ owner, repo });
+      const rules = await branchRules(github, owner, repo, info.default_branch);
+      let queue = requiresQueue(rules);
+      if (queue && !isListed(queueRepositories, fullName)) {
+        const detail = "merge queue required; outside the scheduled admission pilot (manual queue handoff)";
+        core.info(`${fullName}: ${detail}`);
+        results.push({ where: fullName, outcome: "skipped", detail });
+        continue;
+      }
       const open = await github.paginate(github.rest.pulls.list, {
         owner,
         repo,
@@ -578,6 +734,24 @@ export async function mergeEligible({ github, context, core }, options) {
         per_page: 100
       });
       const candidates = open.filter((p) => p.user?.login === BOT_LOGIN);
+      if (!queue && candidates.length > 0) {
+        queue = await isMergeQueueEnabled(
+          github,
+          owner,
+          repo,
+          candidates[0].number,
+          info.default_branch
+        );
+      }
+      if (queue && !isListed(queueRepositories, fullName)) {
+        const detail = "merge queue required; outside the scheduled admission pilot (manual queue handoff)";
+        core.info(`${fullName}: ${detail}`);
+        results.push({ where: fullName, outcome: "skipped", detail });
+        continue;
+      }
+      if (queue) {
+        candidates.sort((a, b) => a.number - b.number);
+      }
       core.info(`${fullName}: ${candidates.length} open Dependabot pull requests.`);
       for (const summary of candidates) {
         const where = `${fullName}#${summary.number}`;
@@ -591,13 +765,21 @@ export async function mergeEligible({ github, context, core }, options) {
             markerKey,
             dryRun,
             mergeMethod,
-            holdLabels
+            holdLabels,
+            rules,
+            queueRequired: queue,
+            queueRepositories,
+            core,
+            base: info.default_branch
           });
         } catch (error) {
           result = { outcome: "error", detail: error.message };
         }
         core.info(`${where}: ${result.outcome} - ${result.detail}`);
         results.push({ where, ...result });
+        if ((queue || result.queue) && result.outcome !== "skipped") {
+          break;
+        }
       }
     } catch (error) {
       const result = { outcome: "error", detail: error.message };
@@ -629,11 +811,28 @@ export async function mergeEligible({ github, context, core }, options) {
 }
 
 export default async function run({ github, context, core }, options) {
+  if (options.mode === "route") {
+    const { owner, repo } = context.repo;
+    const enrolled = parseRepositories(options.repositories);
+    if (enrolled.length && !isListed(enrolled, `${owner}/${repo}`)) {
+      return { queueRequired: false };
+    }
+    const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: context.payload.pull_request.number });
+    const rules = await branchRules(github, owner, repo, pr.base.ref);
+    return {
+      queueRequired:
+        requiresQueue(rules) ||
+        await isMergeQueueEnabled(github, owner, repo, pr.number, pr.base.ref)
+    };
+  }
+  if (["mark", "merge"].includes(options.mode) && (!options.appSlug || !options.markerKey)) {
+    throw new Error("app-slug and marker-key are required in mark and merge modes");
+  }
   if (options.mode === "mark") {
     return markEligibility({ github, context, core }, options);
   }
   if (options.mode === "merge") {
     return mergeEligible({ github, context, core }, options);
   }
-  throw new Error(`mode must be "mark" or "merge", got "${options.mode}"`);
+  throw new Error(`mode must be "route", "mark" or "merge", got "${options.mode}"`);
 }

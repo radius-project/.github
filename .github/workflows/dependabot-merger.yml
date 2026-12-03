@@ -17,7 +17,7 @@ on:
         required: false
         default: ""
       dry-run:
-        description: Log what would be merged and merge nothing.
+        description: Log what would be merged or queued without making any changes.
         type: boolean
         required: false
         default: false
@@ -76,7 +76,8 @@ jobs:
 
       # Scheduled runs cannot read Dependabot secrets, so this uses the same App
       # credentials stored as organization Actions secrets. The token is limited
-      # to the enrolled repositories; `workflows: write` merges workflow updates.
+      # to the enrolled repositories; checks/statuses read the required results,
+      # and `workflows: write` merges workflow updates.
       - name: Get App Token
         id: get-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -88,6 +89,8 @@ jobs:
           permission-metadata: read
           permission-contents: write
           permission-pull-requests: write
+          permission-checks: read
+          permission-statuses: read
           permission-workflows: write
 
       - name: Merge eligible Dependabot pull requests
@@ -98,6 +101,8 @@ jobs:
           app-slug: ${{ steps.get-token.outputs.app-slug }}
           marker-key: ${{ secrets.DEPENDABOT_MANAGER_BOT_PRIVATE_KEY }}
           repositories: ${{ steps.repositories.outputs.list }}
+          # Pilot admission only. Branch rules, not this list, determine whether direct merging is forbidden.
+          queue-repositories: radius-project/radius
           merge-method: squash
           # Maintainer holds from the PR status labels automation.
           hold-labels: |

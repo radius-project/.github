@@ -100,8 +100,20 @@ jobs:
           GH_TOKEN: ${{ steps.github-app-token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
 
+      - name: Check whether queue admission belongs to the scheduler
+        id: route
+        if: steps.policy.outputs.auto_manage == 'true' && vars.DEPENDABOT_MERGE_REPOSITORIES != ''
+        uses: $/.github/actions/dependabot-merge
+        with:
+          mode: route
+          github-token: ${{ steps.github-app-token.outputs.token }}
+          repositories: ${{ vars.DEPENDABOT_MERGE_REPOSITORIES }}
+        continue-on-error: true
+
       - name: 🤝 Enable auto-merge
-        if: steps.policy.outputs.auto_manage == 'true'
+        if: >-
+          steps.policy.outputs.auto_manage == 'true'
+          && (vars.DEPENDABOT_MERGE_REPOSITORIES == '' || steps.route.outputs.queue-required == 'false')
         run: gh pr merge --auto --squash "${PR_URL}"
         env:
           GH_TOKEN: ${{ steps.github-app-token.outputs.token }}

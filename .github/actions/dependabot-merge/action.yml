@@ -2,13 +2,13 @@
 # docs: ./README.md
 ---
 name: Dependabot Merge
-description: Merge Dependabot pull requests through a ruleset bypass once they are eligible and every required check passes.
+description: Submit eligible Dependabot pull requests to a required native queue or merge directly on non-queue branches.
 author: radius-project
 
 inputs:
   mode:
     description: >-
-      `mark` records, in a comment owned by the GitHub App, that the head commit of a Dependabot pull request is eligible.
+      `route` reports whether an enrolled PR targets a required queue. `mark` records the eligible head SHA in a comment owned by the App.
       `merge` merges the open Dependabot pull requests that have a current record.
     required: true
   github-token:
@@ -17,11 +17,11 @@ inputs:
       and `workflows:write` for updates that change workflow files.
     required: true
   app-slug:
-    description: Slug of the GitHub App that owns the token. Only comments by `<slug>[bot]` count as a record.
-    required: true
+    description: Required for mark and merge. Only comments by this App (`<slug>[bot]`) count as a record.
+    required: false
   marker-key:
-    description: Shared secret used to authenticate eligibility records. Use the same App private key in both modes.
-    required: true
+    description: Required for mark and merge. Use the same App private key to authenticate eligibility records in both modes.
+    required: false
   eligible:
     description: "`mark` only. `true` when the Dependabot policy allows automatic management of this update."
     required: false
@@ -35,6 +35,12 @@ inputs:
       Comma or newline separated `owner/repo` names.
       `merge` processes these repositories. `mark` does nothing unless the current repository is listed.
       Empty means the current repository.
+    required: false
+    default: ""
+  queue-repositories:
+    description: >-
+      `merge` only. Enrolled repositories where the scheduler may enqueue one pull request per run
+      when branch rules require a merge queue. Empty leaves all queue admissions to maintainers.
     required: false
     default: ""
   merge-method:
@@ -51,6 +57,9 @@ inputs:
     default: "false"
 
 outputs:
+  queue-required:
+    description: "`route` only. Whether an enrolled PR targets a branch that requires the native queue."
+    value: ${{ steps.run.outputs.queue-required }}
   outcome:
     description: "`mark` only. One of `skipped`, `stale`, `cleared`, or `marked`."
     value: ${{ steps.run.outputs.outcome }}
@@ -74,6 +83,7 @@ runs:
         INPUT_ELIGIBLE: ${{ inputs.eligible }}
         INPUT_REASON: ${{ inputs.reason }}
         INPUT_REPOSITORIES: ${{ inputs.repositories }}
+        INPUT_QUEUE-REPOSITORIES: ${{ inputs.queue-repositories }}
         INPUT_MERGE-METHOD: ${{ inputs.merge-method }}
         INPUT_HOLD-LABELS: ${{ inputs.hold-labels }}
         INPUT_DRY-RUN: ${{ inputs.dry-run }}
@@ -91,9 +101,11 @@ runs:
             eligible: core.getInput('eligible'),
             reason: core.getInput('reason'),
             repositories: core.getInput('repositories'),
+            queueRepositories: core.getInput('queue-repositories'),
             mergeMethod: core.getInput('merge-method'),
             holdLabels: core.getInput('hold-labels'),
             dryRun: core.getInput('dry-run')
           })
           core.setOutput('outcome', result.outcome ?? '')
+          core.setOutput('queue-required', result.queueRequired ?? '')
           core.setOutput('merged', (result.merged ?? []).join(','))
