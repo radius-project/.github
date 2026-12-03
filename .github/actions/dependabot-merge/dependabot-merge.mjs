@@ -30,6 +30,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 //   merge  Runs on a schedule. Merges open Dependabot pull requests whose
 //          comment still matches their head SHA and that pass the checks again.
 //
+// Both modes also keep one short comment on a Dependabot pull request that says
+// why it is not eligible or is on hold. That comment is only a note for people:
+// it has no signature, never matches the marker pattern, and is never read as a
+// decision.
+//
 // The script has no configuration of its own. Everything a caller may want to
 // change arrives as an option, and the action maps its inputs to them.
 
@@ -37,6 +42,9 @@ export const BOT_LOGIN = "dependabot[bot]";
 export const MARKER_PREFIX = "<!-- dependabot-merge:eligible sha=";
 const MARKER_PATTERN =
   /^<!-- dependabot-merge:eligible sha=([0-9a-f]{40}) signature=([0-9a-f]{64}) -->/u;
+export const NOTICE_PREFIX = "<!-- dependabot-merge:notice -->";
+const NOT_ELIGIBLE = "Not eligible for automatic merge";
+const ON_HOLD = "Automatic merge is on hold";
 // Dependabot commits are authored by the bot and committed (and signed) by GitHub.
 const COMMITTER_LOGINS = new Set([BOT_LOGIN, "web-flow"]);
 const MERGE_METHODS = new Set(["squash", "merge", "rebase"]);
@@ -98,6 +106,28 @@ export function buildMarker(sha, reason, identity, markerKey) {
     `${MARKER_PREFIX}${sha} signature=${signature} -->`,
     `Eligible for automatic merge at \`${sha.slice(0, 7)}\` (${text}). It merges once every required check passes, and a new push removes the eligibility.`
   ].join("\n");
+}
+
+// One sentence that explains a decision to people. The reason comes from policy
+// input and API data, so keep it to plain text: no markup, links or mentions.
+const plainText = (value) =>
+  String(value ?? "")
+    .replace(/[^\w .:/[\]-]/gu, "")
+    .slice(0, 200)
+    .trim()
+    .replace(/\.+$/u, "");
+
+export function buildNotice(lead, reason) {
+  return `${NOTICE_PREFIX}\n${lead}: ${plainText(reason) || "manual review required"}.`;
+}
+
+// Why GitHub refused the merge, in its own words when the response has a usable
+// message. `error.message` can carry an error list and a documentation link, so
+// the response body is read instead. Without a message, nothing more is claimed.
+function refusalReason(error) {
+  const first = String(error.response?.data?.message ?? "").split(/\n|\.\s/u)[0];
+  const said = plainText(first);
+  return said ? `GitHub refused the merge and said ${said}` : "GitHub has not allowed the merge yet";
 }
 
 export function parseMarker(body, identity, markerKey) {
@@ -226,9 +256,11 @@ export async function pullRequestProblems(github, { owner, repo, pr }, options =
   return [...problems, ...pushed];
 }
 
-// App-authored marker comments, oldest first. A valid HMAC is required because
+// App-authored comments of this action, oldest first: the eligibility markers and
+// the explanatory notices. A valid HMAC is required for a marker because
 // repository writers can edit a comment without changing its original author.
-export async function findMarkers(
+// A notice carries no authority, so it is only matched by its prefix.
+export async function findRecords(
   github,
   { owner, repo, number, appSlug, markerKey }
 ) {
@@ -238,8 +270,10 @@ export async function findMarkers(
     issue_number: number,
     per_page: 100
   });
-  return comments
+  const own = comments
     .filter((c) => c.user?.login === `${appSlug}[bot]` && c.user?.type === "Bot")
+    .sort((a, b) => a.id - b.id);
+  const markers = own
     .map((c) => ({
       id: c.id,
       body: c.body,
@@ -248,13 +282,31 @@ export async function findMarkers(
     .filter(
       (c) =>
         c.sha !== null || String(c.body ?? "").startsWith(MARKER_PREFIX)
-    )
-    .sort((a, b) => a.id - b.id);
+    );
+  const notices = own.filter((c) => String(c.body ?? "").startsWith(NOTICE_PREFIX));
+  return { markers, notices };
 }
 
-async function clearMarkers(github, { owner, repo }, markers) {
-  for (const marker of markers) {
-    await github.rest.issues.deleteComment({ owner, repo, comment_id: marker.id });
+async function deleteComments(github, { owner, repo }, comments) {
+  for (const comment of comments) {
+    await github.rest.issues.deleteComment({ owner, repo, comment_id: comment.id });
+  }
+}
+
+// Keeps at most one notice on a Dependabot pull request: it is created when
+// missing, rewritten only when the text changes, and duplicates are dropped.
+async function recordNotice(github, { owner, repo, pr }, notices, body) {
+  if (pr.user?.login !== BOT_LOGIN || pr.user?.type !== "Bot") {
+    return;
+  }
+  const latest = notices.at(-1);
+  if (latest) {
+    if (latest.body !== body) {
+      await github.rest.issues.updateComment({ owner, repo, comment_id: latest.id, body });
+    }
+    await deleteComments(github, { owner, repo }, notices.slice(0, -1));
+  } else {
+    await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
   }
 }
 
@@ -278,7 +330,7 @@ export async function markEligibility({ github, context, core }, options) {
     return { outcome: "stale", sha: evaluated.head.sha };
   }
 
-  const markers = await findMarkers(github, {
+  const { markers, notices } = await findRecords(github, {
     owner,
     repo,
     number: pr.number,
@@ -300,7 +352,13 @@ export async function markEligibility({ github, context, core }, options) {
   if (problems.length > 0) {
     core.notice(`Not eligible for bypass merging: ${problems.join("; ")}`);
     if (!dryRun) {
-      await clearMarkers(github, { owner, repo }, markers);
+      await deleteComments(github, { owner, repo }, markers);
+      // Without a reason the policy did not decide (for example its step failed),
+      // so there is nothing true to explain.
+      const reason = eligible ? problems[0] : options.reason;
+      if (reason) {
+        await recordNotice(github, { owner, repo, pr }, notices, buildNotice(NOT_ELIGIBLE, reason));
+      }
     }
     return { outcome: "cleared", problems };
   }
@@ -320,10 +378,11 @@ export async function markEligibility({ github, context, core }, options) {
     if (latest.body !== body) {
       await github.rest.issues.updateComment({ owner, repo, comment_id: latest.id, body });
     }
-    await clearMarkers(github, { owner, repo }, markers.slice(0, -1));
+    await deleteComments(github, { owner, repo }, markers.slice(0, -1));
   } else {
     await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
   }
+  await deleteComments(github, { owner, repo }, notices);
   return { outcome: "marked", sha: pr.head.sha };
 }
 
@@ -392,7 +451,7 @@ async function mergeOne(
     holdLabels
   }
 ) {
-  const markers = await findMarkers(github, {
+  const { markers, notices } = await findRecords(github, {
     owner,
     repo,
     number: summary.number,
@@ -409,9 +468,22 @@ async function mergeOne(
 
   // The list response omits the commit count, so read the full pull request.
   const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: summary.number });
+  if (pr.head.sha !== marker.sha) {
+    return { outcome: "skipped", detail: "the head commit changed while checking" };
+  }
+  // A hold, a failed guard or a refusal by GitHub is explained on the pull
+  // request while the marker stays, so it merges once the cause is gone. The
+  // note is removed only after the merge succeeds.
+  const explain = async (reason) => {
+    if (!dryRun) {
+      await recordNotice(github, { owner, repo, pr }, notices, buildNotice(ON_HOLD, reason));
+    }
+  };
   const holds = holdProblems(pr.labels, holdLabels);
   if (pr.draft || holds.length > 0) {
-    return { outcome: "skipped", detail: pr.draft ? "draft" : holds[0] };
+    const reason = pr.draft ? "the pull request is a draft" : holds[0];
+    await explain(reason);
+    return { outcome: "skipped", detail: reason };
   }
   const review = await getReviewState(github, {
     owner,
@@ -422,10 +494,8 @@ async function mergeOne(
     ...(await pullRequestProblems(github, { owner, repo, pr })),
     ...reviewProblems(review)
   ];
-  if (pr.head.sha !== marker.sha) {
-    problems.push("the head commit changed while checking");
-  }
   if (problems.length > 0) {
+    await explain(problems[0]);
     return { outcome: "skipped", detail: problems.join("; ") };
   }
 
@@ -444,13 +514,21 @@ async function mergeOne(
       merge_method: mergeMethod,
       sha: pr.head.sha
     });
-    return { outcome: "merged", detail: `merged (${mergeMethod}) at ${pr.head.sha}` };
   } catch (error) {
-    if (NOT_READY.has(error.status)) {
-      return { outcome: "skipped", detail: `GitHub refused the merge: ${error.message}` };
+    if (!NOT_READY.has(error.status)) {
+      throw error;
     }
-    throw error;
+    await explain(refusalReason(error));
+    return { outcome: "skipped", detail: `GitHub refused the merge: ${error.message}` };
   }
+  const detail = `merged (${mergeMethod}) at ${pr.head.sha}`;
+  try {
+    await deleteComments(github, { owner, repo }, notices);
+  } catch (error) {
+    // The merge already happened, so a leftover note must not report a failure.
+    return { outcome: "merged", detail: `${detail}; the note could not be removed: ${error.message}` };
+  }
+  return { outcome: "merged", detail };
 }
 
 export async function mergeEligible({ github, context, core }, options) {

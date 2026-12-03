@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "false"
   reason:
-    description: "`mark` only. The policy decision, shown in the record."
+    description: "`mark` only. The policy decision, shown in the record and, when the pull request is not eligible, in the comment that explains why."
     required: false
     default: ""
   repositories:
