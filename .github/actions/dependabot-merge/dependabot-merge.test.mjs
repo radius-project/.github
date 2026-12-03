@@ -19,7 +19,9 @@ limitations under the License.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import run, {
+  MARKER_PREFIX,
   buildMarker,
+  buildNotice,
   commitProblems,
   isListed,
   parseList,
@@ -90,10 +92,24 @@ function appComment(
   };
 }
 
+const NOT_ELIGIBLE = "Not eligible for automatic merge";
+const ON_HOLD = "Automatic merge is on hold";
+
+function noticeComment(id, text, login = `${APP}[bot]`, type = "Bot") {
+  return { id, user: { login, type }, body: buildNotice(NOT_ELIGIBLE, text) };
+}
+
+// The one-sentence text of each notice on the pull request.
+const sentences = (github) =>
+  github.state.comments.filter((c) => c.body.startsWith("<!-- dependabot-merge:notice -->")).map((c) => c.body.split("\n")[1]);
+const markers = (github) =>
+  github.state.comments.filter((c) => c.body.startsWith(MARKER_PREFIX));
+
 // In-memory GitHub client. It serves the same pull requests for every repository
 // and records which ones were listed. `activity` may be a function of the call
 // number to model the feed trailing a fresh push. `mergeStatus` makes the merge
-// call fail with that HTTP status.
+// call fail with that HTTP status and `mergeMessage` as the message in the
+// response body; `state.refusal` can be cleared to let a later merge succeed.
 function fakeGitHub({
   pulls = [pull()],
   listedPulls = pulls,
@@ -103,6 +119,7 @@ function fakeGitHub({
   reviews = [],
   threads = [],
   mergeStatus,
+  mergeMessage,
   graphqlPages,
   repoError,
   listError,
@@ -122,10 +139,11 @@ function fakeGitHub({
   const queueEnabled = mergeQueueEnabled ?? rules.some((rule) => rule.type === "merge_queue");
   const state = {
     comments: [...comments],
-    merges: [],
     writes: [],
+    merges: [],
     ruleRequests: [],
     listed: [],
+    refusal: mergeStatus ? { status: mergeStatus, message: mergeMessage } : null,
     activityCalls: 0,
     graphqlCursors: [],
     appLookups: [],
@@ -234,8 +252,13 @@ function fakeGitHub({
         listCommits: async () => ({ data: commits }),
         merge: async (params) => {
           state.writes.push({ merge: params.pull_number, sha: params.sha });
-          if (mergeStatus) {
-            throw Object.assign(new Error(`status ${mergeStatus}`), { status: mergeStatus });
+          if (state.refusal) {
+            const { status, message } = state.refusal;
+            // Like Octokit, the error message adds the error list and a link to the response message.
+            throw Object.assign(
+              new Error(`${message ?? "Validation Failed"}: {"resource":"x"} - https://docs.github.com/rest`),
+              { status, response: { data: message ? { message } : {} } }
+            );
           }
           state.merges.push(params);
           return { data: { merged: true } };
@@ -245,18 +268,18 @@ function fakeGitHub({
         listComments: async ({ issue_number }) => ({
           data: state.comments.filter((c) => (c.issue_number ?? 7) === issue_number)
         }),
-        createComment: async ({ body }) => {
-          state.writes.push("createComment");
-          state.comments.push({ id: state.nextId++, user: { login: `${APP}[bot]`, type: "Bot" }, body });
+        createComment: async ({ issue_number, body }) => {
+          state.writes.push("create");
+          state.comments.push({ id: state.nextId++, issue_number, user: { login: `${APP}[bot]`, type: "Bot" }, body });
           return { data: {} };
         },
         updateComment: async ({ comment_id, body }) => {
-          state.writes.push("updateComment");
+          state.writes.push("update");
           state.comments.find((c) => c.id === comment_id).body = body;
           return { data: {} };
         },
         deleteComment: async ({ comment_id }) => {
-          state.writes.push("deleteComment");
+          state.writes.push("delete");
           state.comments = state.comments.filter((c) => c.id !== comment_id);
           return { data: {} };
         }
@@ -392,7 +415,11 @@ test("requested changes and open conversations block the merge", () => {
     reviewProblems({ reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } } })[0],
     /unresolved/u
   );
-  assert.match(reviewProblems({ reviewThreads: { nodes: [], pageInfo: { hasNextPage: true } } })[0], /unresolved/u);
+  assert.match(reviewProblems({ reviewThreads: { nodes: [], pageInfo: { hasNextPage: true } } })[0], /could be checked/u);
+  assert.match(
+    reviewProblems({ reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: true } } })[0],
+    /unresolved/u
+  );
 });
 
 test("review lookup retains active change requests and paginates all reviewers", async () => {
@@ -476,11 +503,82 @@ test("mark leaves a stale run alone, because the newer commit has its own run", 
   assert.equal(github.state.comments.length, 1);
 });
 
-test("mark removes the record when the policy does not allow the update", async () => {
+test("mark removes the record and explains why when the policy does not allow the update", async () => {
   const github = fakeGitHub({ comments: [appComment(1, SHA)] });
   const { result } = await mark(github, { eligible: "false", reason: "major update" });
   assert.equal(result.outcome, "cleared");
-  assert.equal(github.state.comments.length, 0);
+  assert.deepEqual(markers(github), []);
+  assert.deepEqual(sentences(github), ["Not eligible for automatic merge: major update."]);
+});
+
+test("mark keeps one notice, rewrites it only when the reason changes and does not repeat it", async () => {
+  const github = fakeGitHub({ comments: [noticeComment(1, "major update"), noticeComment(2, "major update")] });
+  await mark(github, { eligible: "false", reason: "major update" });
+  assert.deepEqual(github.state.writes, ["delete"]);
+  assert.deepEqual(github.state.comments.map((c) => c.id), [2]);
+
+  github.state.writes.length = 0;
+  await mark(github, { eligible: "false", reason: "major update" });
+  assert.deepEqual(github.state.writes, []);
+
+  await mark(github, { eligible: "false", reason: "maintainer changes detected" });
+  assert.deepEqual(github.state.writes, ["update"]);
+  assert.deepEqual(sentences(github), ["Not eligible for automatic merge: maintainer changes detected."]);
+  assert.equal(github.state.comments[0].id, 2);
+});
+
+test("mark drops the notice when the pull request becomes eligible and a notice never authorizes", async () => {
+  const github = fakeGitHub({ comments: [noticeComment(1, "major update")] });
+  assert.equal(markers(github).length, 0);
+  const { result } = await mark(github);
+  assert.equal(result.outcome, "marked");
+  assert.deepEqual(sentences(github), []);
+  assert.equal(parseMarker(github.state.comments[0].body, IDENTITY, MARKER_KEY), SHA);
+  assert.equal(github.state.comments.length, 1);
+  assert.equal(parseMarker(noticeComment(1, "eligible").body, IDENTITY, MARKER_KEY), null);
+});
+
+test("mark states only a reason that the policy gave and sanitizes it", async () => {
+  const undecided = fakeGitHub();
+  await mark(undecided, { eligible: "false", reason: "" });
+  assert.deepEqual(undecided.state.comments, []);
+
+  const github = fakeGitHub();
+  await mark(github, { eligible: "false", reason: "major update @alice [x](y) <b>\nnext</b>" });
+  assert.deepEqual(sentences(github), ["Not eligible for automatic merge: major update alice [x]y bnext/b."]);
+});
+
+test("mark never copies a link into a notice", () => {
+  for (const reason of [
+    "see https://example.com/a?b=c now",
+    "see http://example.com now",
+    "see www.example.com now",
+    "see ftp://example.com/x now"
+  ]) {
+    const [, text] = buildNotice(NOT_ELIGIBLE, reason).split("\n");
+    assert.equal(text, `${NOT_ELIGIBLE}: see now.`, reason);
+  }
+});
+
+test("mark removes an older explanation when the policy gave no decision for the new head", async () => {
+  const github = fakeGitHub({ comments: [appComment(1, OLD_SHA), noticeComment(2, "major update")] });
+  await mark(github, { eligible: "false", reason: "" });
+  assert.deepEqual(github.state.comments, []);
+});
+
+test("mark ignores comments that are not its own notice and writes nothing in a dry run", async () => {
+  const bystanders = [
+    noticeComment(1, "major update", "alice", "User"),
+    noticeComment(2, "major update", "other-app[bot]")
+  ];
+  const github = fakeGitHub({ comments: bystanders });
+  await mark(github, { eligible: "false", reason: "major update" });
+  assert.deepEqual(github.state.comments.slice(0, 2), bystanders);
+  assert.equal(github.state.comments.length, 3);
+
+  const dry = fakeGitHub();
+  await mark(dry, { eligible: "false", reason: "major update", dryRun: "true" });
+  assert.deepEqual(dry.state.writes, []);
 });
 
 test("mark refuses a run that a person triggered", async () => {
@@ -488,7 +586,8 @@ test("mark refuses a run that a person triggered", async () => {
   const { result } = await mark(github, {}, markContext({ actor: "alice" }));
   assert.equal(result.outcome, "cleared");
   assert.match(result.problems[0], /triggered by alice/u);
-  assert.equal(github.state.comments.length, 0);
+  assert.deepEqual(markers(github), []);
+  assert.deepEqual(sentences(github), ["Not eligible for automatic merge: the workflow was triggered by alice."]);
 });
 
 test("mark refuses a branch with a commit that is not Dependabot's", async () => {
@@ -500,7 +599,8 @@ test("mark refuses a branch with a commit that is not Dependabot's", async () =>
   const { result } = await mark(github);
   assert.equal(result.outcome, "cleared");
   assert.match(result.problems.join(), /authored by alice/u);
-  assert.equal(github.state.comments.length, 0);
+  assert.deepEqual(markers(github), []);
+  assert.match(sentences(github)[0], /^Not eligible for automatic merge: commit c{7} is authored by alice\.$/u);
 });
 
 test("mark refuses a head commit that a person pushed under Dependabot's name", async () => {
@@ -508,6 +608,7 @@ test("mark refuses a head commit that a person pushed under Dependabot's name", 
   const { result } = await mark(github);
   assert.equal(result.outcome, "cleared");
   assert.match(result.problems.join(), /pushed by alice/u);
+  assert.deepEqual(sentences(github), ["Not eligible for automatic merge: the head commit was pushed by alice."]);
 });
 
 test("mark refuses pull requests from other authors, forks and other branches", async () => {
@@ -521,8 +622,15 @@ test("mark refuses pull requests from other authors, forks and other branches", 
     const github = fakeGitHub({ pulls: [pr] });
     const { result } = await mark(github, {}, markContext({ payload: { pull_request: pr } }));
     assert.equal(result.outcome, "cleared");
-    assert.equal(github.state.comments.length, 0);
+    assert.deepEqual(markers(github), []);
   }
+});
+
+test("mark does not comment on a pull request that Dependabot did not open", async () => {
+  const github = fakeGitHub({ pulls: [pull({ user: { login: "alice", type: "User" } })] });
+  await mark(github);
+  await mark(github, { eligible: "false", reason: "major update" });
+  assert.deepEqual(github.state.writes, []);
 });
 
 test("mark changes nothing in a dry run", async () => {
@@ -613,13 +721,13 @@ test("queue pilot hands one approved head to GitHub without writing the branch o
 });
 
 test("queue admission waits for real review, current eligibility and provider-matched checks", async () => {
-  for (const [setup, detail] of [
+  for (const [setup, detail, expectedWrites = []] of [
     [{ reviews: [{ state: "APPROVED", author: { login: `${APP}[bot]`, __typename: "Bot" } }] }, /approval/u],
     [{ reviews: [{ ...HUMAN_REVIEW, authorCanPushToRepository: false }] }, /approval/u],
     [{ queuePull: { reviewDecision: "REVIEW_REQUIRED" } }, /approval/u],
     [{ queuePull: { reviewDecision: null } }, /approval/u],
     [{ reviews: [{ ...HUMAN_REVIEW, state: "DISMISSED" }] }, /approval/u],
-    [{ reviews: [{ ...HUMAN_REVIEW, state: "CHANGES_REQUESTED" }] }, /requested changes/u],
+    [{ reviews: [{ ...HUMAN_REVIEW, state: "CHANGES_REQUESTED" }] }, /requested changes/u, ["create", "create"]],
     [{ comments: [appComment(1, OLD_SHA)], pulls: [pull()] }, /older commit/u],
     [{ queuePull: { headRefOid: OLD_SHA } }, /changed/u],
     [{ checkSha: OLD_SHA }, /required checks/u],
@@ -628,13 +736,31 @@ test("queue admission waits for real review, current eligibility and provider-ma
     [{ checks: [{ ...CI, conclusion: "FAILURE" }] }, /required checks/u],
     [{ checks: [{ ...CI, checkSuite: { app: { databaseId: 123 } } }] }, /required checks/u],
     [{ queuePull: { isInMergeQueue: true } }, /already in/u],
-    [{ activity: [{ after: SHA, actor: { login: `${APP}[bot]` } }] }, /was pushed by/u]
+    [{ activity: [{ after: SHA, actor: { login: `${APP}[bot]` } }] }, /was pushed by/u, ["create", "create"]]
   ]) {
     const github = twoEligible(setup);
     const { result } = await merge(github, { queueRepositories: "o/r" });
     assert.match(result.results[0].detail, detail);
-    assert.deepEqual(github.state.writes, []);
+    assert.deepEqual(github.state.writes, expectedWrites);
   }
+});
+
+test("queue handoff clears a resolved hold notice without changing the eligibility marker", async () => {
+  const held = pull({ labels: [{ name: "pr:do-not-merge" }] });
+  const marker = appComment(1, SHA);
+  const github = twoEligible({ pulls: [held], comments: [marker] });
+  const options = { queueRepositories: "o/r" };
+  await merge(github, options);
+  assert.deepEqual(sentences(github), ["Automatic merge is on hold: the pull request has the pr:do-not-merge label."]);
+
+  held.labels = [];
+  github.state.writes.length = 0;
+  await merge(github, { ...options, dryRun: true });
+  assert.deepEqual(github.state.writes, []);
+  const { result } = await merge(github, options);
+  assert.equal(result.results[0].outcome, "queued");
+  assert.deepEqual(github.state.writes, ["delete", { enqueue: "PR_7", expectedHeadOid: SHA }]);
+  assert.deepEqual(github.state.comments, [marker]);
 });
 
 test("a null aggregate review decision is inferred only from current authorized ruleset approvals", async () => {
@@ -826,6 +952,59 @@ test("merge only skips a pull request that is not ready", async () => {
   }
 });
 
+test("merge explains a hold on the pull request, keeps the marker and clears the note once it is gone", async () => {
+  const held = pull({ labels: [{ name: "PR:Do-Not-Merge" }] });
+  const github = fakeGitHub({ pulls: [held], comments: [appComment(1, SHA)] });
+  await merge(github);
+  assert.deepEqual(sentences(github), ["Automatic merge is on hold: the pull request has the pr:do-not-merge label."]);
+  assert.equal(markers(github).length, 1);
+  assert.deepEqual(github.state.merges, []);
+
+  github.state.writes.length = 0;
+  await merge(github);
+  assert.deepEqual(github.state.writes, []);
+
+  held.labels = [];
+  const { result } = await merge(github);
+  assert.deepEqual(result.merged, ["o/r#7"]);
+  assert.deepEqual(sentences(github), []);
+  assert.equal(markers(github).length, 1);
+});
+
+test("merge explains the guard or review problem that stops it", async () => {
+  const cases = [
+    [{ pulls: [pull({ draft: true })] }, "the pull request is a draft"],
+    [{ reviews: [{ state: "CHANGES_REQUESTED", author: { login: "alice" } }] }, "alice requested changes"],
+    [{ threads: [{ isResolved: false }] }, "review conversations are unresolved"],
+    [{ activity: [{ after: SHA, actor: { login: "alice" } }] }, "the head commit was pushed by alice"]
+  ];
+  for (const [setup, reason] of cases) {
+    const github = fakeGitHub({ comments: [appComment(1, SHA)], ...setup });
+    await merge(github);
+    assert.deepEqual(sentences(github), [`Automatic merge is on hold: ${reason}.`], reason);
+    assert.deepEqual(github.state.merges, [], reason);
+  }
+});
+
+test("merge stays quiet about a missing record and dry runs, and a notice never authorizes", async () => {
+  const cases = {
+    "no record": { comments: [noticeComment(1, "major update")] },
+    "an older record": { comments: [appComment(1, OLD_SHA)] },
+    "a head that moved": {
+      pulls: [pull({ head: { ...pull().head, sha: OLD_SHA } })],
+      listedPulls: [pull()],
+      comments: [appComment(1, SHA)]
+    },
+    "a hold in a dry run": { pulls: [pull({ labels: [{ name: "pr:do-not-merge" }] })], comments: [appComment(1, SHA)] }
+  };
+  for (const [name, setup] of Object.entries(cases)) {
+    const github = fakeGitHub(setup);
+    await merge(github, { dryRun: name === "a hold in a dry run" ? "true" : "false" });
+    assert.deepEqual(github.state.writes, [], name);
+    assert.deepEqual(github.state.merges, [], name);
+  }
+});
+
 test("merge never touches pull requests that Dependabot did not open", async () => {
   const github = fakeGitHub({
     pulls: [pull({ user: { login: "alice", type: "User" } })],
@@ -834,6 +1013,115 @@ test("merge never touches pull requests that Dependabot did not open", async () 
   const { result } = await merge(github);
   assert.deepEqual(result.results, []);
   assert.deepEqual(github.state.merges, []);
+});
+
+test("merge says why GitHub refused it, in plain words and without repeating itself", async () => {
+  const github = fakeGitHub({
+    comments: [appComment(1, SHA)],
+    mergeStatus: 405,
+    mergeMessage: 'Required status check "build" is expected. See the ruleset.'
+  });
+  const { result, core } = await merge(github);
+  assert.equal(result.results[0].outcome, "skipped");
+  assert.deepEqual(core.calls.failed, []);
+  assert.deepEqual(sentences(github), [
+    "Automatic merge is on hold: GitHub refused the merge and said Required status check build is expected."
+  ]);
+  assert.equal(markers(github).length, 1);
+  const attempt = { merge: 7, sha: SHA };
+  assert.deepEqual(github.state.writes, [attempt, "create"]);
+
+  await merge(github);
+  assert.deepEqual(github.state.writes, [attempt, "create", attempt]);
+});
+
+test("merge does not invent a cause when GitHub gives none, and never leaks the raw error", async () => {
+  for (const status of [405, 409, 422]) {
+    const github = fakeGitHub({ comments: [appComment(1, SHA)], mergeStatus: status });
+    await merge(github);
+    assert.deepEqual(sentences(github), ["Automatic merge is on hold: GitHub has not allowed the merge yet."], status);
+    assert.equal(github.state.comments.some((c) => /docs\.github\.com|resource/u.test(c.body)), false, status);
+  }
+});
+
+test("merge turns a hold note into the refusal in place, and removes the note only after it merges", async () => {
+  const held = pull({ labels: [{ name: "PR:Do-Not-Merge" }] });
+  const github = fakeGitHub({
+    pulls: [held],
+    comments: [appComment(1, SHA)],
+    mergeStatus: 405,
+    mergeMessage: "Pull Request is not mergeable"
+  });
+  await merge(github);
+  assert.deepEqual(sentences(github), ["Automatic merge is on hold: the pull request has the pr:do-not-merge label."]);
+  const [{ id }] = github.state.comments.filter((c) => c.body.startsWith("<!-- dependabot-merge:notice -->"));
+
+  held.labels = [];
+  github.state.writes.length = 0;
+  await merge(github);
+  assert.deepEqual(github.state.writes, [{ merge: 7, sha: SHA }, "update"]);
+  assert.deepEqual(sentences(github), [
+    "Automatic merge is on hold: GitHub refused the merge and said Pull Request is not mergeable."
+  ]);
+  assert.equal(github.state.comments.find((c) => c.id === id).body.includes("refused"), true);
+  assert.deepEqual(github.state.merges, []);
+
+  github.state.refusal = null;
+  github.state.writes.length = 0;
+  const { result } = await merge(github);
+  assert.deepEqual(result.merged, ["o/r#7"]);
+  assert.deepEqual(github.state.writes, [{ merge: 7, sha: SHA }, "delete"]);
+  assert.deepEqual(sentences(github), []);
+  assert.equal(markers(github).length, 1);
+});
+
+test("merge reports a merge that happened even if its note cannot be removed", async () => {
+  const github = fakeGitHub({ comments: [appComment(1, SHA), noticeComment(2, "major update")] });
+  github.rest.issues.deleteComment = async () => {
+    throw new Error("comment is locked");
+  };
+  const { result, core } = await merge(github);
+  assert.deepEqual(result.merged, ["o/r#7"]);
+  assert.match(result.results[0].detail, /could not be removed: comment is locked/u);
+  assert.deepEqual(core.calls.failed, []);
+});
+
+test("merge uses the blocking rule that a ruleset refusal puts after its header", async () => {
+  const github = fakeGitHub({
+    comments: [appComment(1, SHA)],
+    mergeStatus: 405,
+    mergeMessage: 'Repository rule violations found\n\n- Required status check "build" is expected. See https://example.com.\n'
+  });
+  await merge(github);
+  assert.deepEqual(sentences(github), [
+    "Automatic merge is on hold: GitHub refused the merge and said Required status check build is expected."
+  ]);
+
+  const headerOnly = fakeGitHub({
+    comments: [appComment(1, SHA)],
+    mergeStatus: 405,
+    mergeMessage: "Repository rule violations found"
+  });
+  await merge(headerOnly);
+  assert.deepEqual(sentences(headerOnly), ["Automatic merge is on hold: GitHub has not allowed the merge yet."]);
+});
+
+test("merge drops a hold note that has no current record next to it, and keeps the manager's note", async () => {
+  const hold = { ...noticeComment(2, ""), body: buildNotice(ON_HOLD, "the pull request is a draft") };
+  const cases = {
+    "no record": [hold, noticeComment(3, "major update")],
+    "an older record": [appComment(1, OLD_SHA), hold, noticeComment(3, "major update")]
+  };
+  for (const [name, comments] of Object.entries(cases)) {
+    const github = fakeGitHub({ comments });
+    await merge(github);
+    assert.deepEqual(sentences(github), ["Not eligible for automatic merge: major update."], name);
+    assert.deepEqual(github.state.merges, [], name);
+  }
+
+  const dry = fakeGitHub({ comments: [hold] });
+  await merge(dry, { dryRun: "true" });
+  assert.deepEqual(dry.state.writes, []);
 });
 
 test("merge retries later when GitHub says checks are pending, failing or the branch is behind", async () => {

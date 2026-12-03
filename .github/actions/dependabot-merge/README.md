@@ -35,7 +35,7 @@ On branches with a required merge queue, the App waits for code-owner approval a
 | `merge-method` | `merge` | `squash` | `squash`, `merge` or `rebase`. The repository and its rules must allow it. |
 | `hold-labels` | `merge` | none | Comma or newline separated labels (case-insensitive) that keep a pull request from merging. |
 | `eligible` | `mark` | `false` | `true` when your policy allows the update to be merged automatically. |
-| `reason` | `mark` | empty | The policy decision, shown in the record. |
+| `reason` | `mark` | empty | The policy decision, shown in the record and, when the pull request is not eligible, in the comment that explains why. |
 | `dry-run` | `mark`, `merge` | `false` | Log what would change and change nothing. |
 
 Outputs: `outcome` (`mark`: `skipped`, `stale`, `cleared` or `marked`), `queue-required` (`route`: whether an enrolled branch requires a queue) and `merged` (`merge`: only directly merged PRs; a `queued` summary row is not a merge).
@@ -99,6 +99,7 @@ sequenceDiagram
 2. **Route by branch rules.** The scheduler reads the active rules for the enrolled repository's default branch, including organization rules. A failed lookup stops work in that repository. With no `merge_queue` rule, the merger rechecks the guards and calls the existing direct merge API, pinned to the head SHA. That API does **not** pin the base; a strict-check setting alone is not a queue-equivalent freshness guarantee.
 3. **Required queue.** In the pilot, the scheduler considers the oldest PR number first. It skips unready, conflicting or already queued PRs. It requires the GitHub review decision to be `APPROVED`, a current human approving review, and passing required checks on the marked head from their configured providers. It makes at most one `enqueuePullRequest` attempt per repository per run, with `expectedHeadOid` set to the marker SHA. GitHub enforces applicable reviews (including code owners) and checks at admission. A rejection or uncertain response never falls back to direct merge.
 4. **Landing and retry.** The service, not this action, tests the merge group with the latest base and preceding queue entries. Required CI providers must report on `merge_group`. A failed or missing required result prevents landing. If GitHub removes a head for `failed_checks`, the scheduler does not automatically enqueue it again; Dependabot must publish a new head, or a maintainer can retry it manually in GitHub. The scheduler does not push, rebase or rewrite a marker to keep a PR fresh.
+5. **Explain.** The App keeps at most one explanation alongside the eligibility record, for example `Not eligible for automatic merge: major update.` or `Automatic merge is on hold: the pull request has the pr:do-not-merge label.` If GitHub refuses a direct merge, the note quotes the first sentence of the blocking rule or response, without links or mentions. If GitHub gives no reason, the note says only `GitHub has not allowed the merge yet.` The App updates the note only when its reason changes. It clears an obsolete note on a new policy decision, after a successful direct merge, or when local holds and guards clear before queue admission. Queue-specific waits and refusals appear in the run summary. Without a current record, the scheduler removes stale hold notes but never adds a new one. Dry runs write nothing.
 
 The original App approval is not a code-owner approval. Queue admission doesn't depend on a bypass. No App update is pushed to the PR, so this handoff itself neither stales an approval nor invalidates its marker. If Dependabot pushes again, the old marker no longer matches and GitHub can dismiss stale reviews.
 
@@ -116,7 +117,7 @@ The merger also requires that:
 - The pull request is not a draft and has none of the `hold-labels`.
 - No reviewer has requested changes and every review conversation is resolved, because the bypass would otherwise override them.
 
-`mark` additionally requires the workflow to have been triggered by `dependabot[bot]`. Editing the marker invalidates its HMAC; deleting it only prevents that PR from being merged until a fresh eligible run writes a new marker.
+`mark` additionally requires the workflow to have been triggered by `dependabot[bot]`. Editing the marker invalidates its HMAC; deleting it only prevents that PR from being merged until a fresh eligible run writes a new marker. The explanatory comment is never authorization: it has no signature, starts with a different hidden prefix, and `merge` never reads it.
 
 ## Prerequisites
 
@@ -142,7 +143,7 @@ The merger does not resolve repository-specific `PR_STATUS_LABELS` overrides. To
 
 To enroll a repository, make sure it meets the [prerequisites](#prerequisites) and add it to the variable. Existing open PRs need a fresh Dependabot `synchronize` run to receive an eligibility marker; comment `@dependabot rebase` on each eligible PR after enrollment. After upgrading from unsigned markers, also trigger a fresh manager run for each existing eligible PR; old markers are intentionally rejected. To stop merging in a repository, remove it. Open pull requests then wait for a human review again.
 
-The **Dependabot Manager** records eligibility only in enrolled repositories. It does not arm per-PR auto-merge in enrolled queue repositories; unenrolled repositories keep their existing manager behavior. Before rollout, inspect PRs that already have auto-merge enabled or have already entered the queue. Deploying a new workflow does not cancel those requests.
+The **Dependabot Manager** records eligibility and explains ineligibility only in enrolled repositories. It does not arm per-PR auto-merge in enrolled queue repositories; unenrolled repositories keep their existing manager behavior. Before rollout, inspect PRs that already have auto-merge enabled or have already entered the queue. Deploying a new workflow does not cancel those requests.
 
 ## Testing
 

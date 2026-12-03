@@ -130,8 +130,9 @@ jobs:
 
       # Auto-merge ignores ruleset bypass, so repositories that rely on the App's
       # bypass of the review rule are merged by the scheduled `dependabot-merger`
-      # workflow instead. This step only records, per head commit, that the
-      # update may be merged. The organization variable lists the repositories
+      # workflow instead. This step records, per head commit, that the update may
+      # be merged, or says in one sentence why it is not eligible. The
+      # organization variable lists the repositories
       # that take part: the step is skipped while it is empty and does nothing in
       # a repository that is not listed. `$/` resolves to this repository at the
       # commit of this reusable workflow.

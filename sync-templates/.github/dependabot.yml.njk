@@ -27,7 +27,7 @@
                              Omit entirely for the repository root, the default ("/").
     directories  (optional)  List of directories/globs. Required for any wildcard
                              path (e.g. "/**/*"). Takes precedence over `directory`.
-    ignore       (optional)  List of { dependency-name, update-types? } passthrough rules.
+    ignore       (optional)  List of { dependency-name, versions?, update-types? } passthrough rules.
 
   Conventions applied automatically (org-wide standardization):
     * schedule.interval ............ weekly
@@ -116,6 +116,12 @@ updates:
     ignore:
 {% for rule in eco.ignore %}
       - dependency-name: "{{ rule['dependency-name'] }}"
+{% if rule.versions %}
+        versions:
+{% for v in rule.versions %}
+          - "{{ v | safe }}"
+{% endfor %}
+{% endif %}
 {% if rule['update-types'] %}
         update-types:
 {% for ut in rule['update-types'] %}
@@ -151,6 +157,12 @@ updates:
     ignore:
 {% for rule in eco.ignore %}
       - dependency-name: "{{ rule['dependency-name'] }}"
+{% if rule.versions %}
+        versions:
+{% for v in rule.versions %}
+          - "{{ v | safe }}"
+{% endfor %}
+{% endif %}
 {% if rule['update-types'] %}
         update-types:
 {% for ut in rule['update-types'] %}
