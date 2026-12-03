@@ -1,0 +1,86 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+# docs:
+# - .github/actions/dependabot-merge/README.md
+# - https://github.com/actions/create-github-app-token
+---
+name: Dependabot Merger
+
+on:
+  schedule:
+    # Every 10 minutes. Off the hour, because scheduled runs are delayed or
+    # dropped when GitHub is busy at the top of the hour.
+    - cron: 7-57/10 * * * *
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Only merge in this repository (`owner/repo`). Empty means every enrolled repository.
+        type: string
+        required: false
+        default: ""
+      dry-run:
+        description: Log what would be merged and merge nothing.
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+# Runs never overlap, so two runs cannot merge the same pull request.
+concurrency:
+  group: dependabot-merger
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    # Scheduled workflows also run in forks, where the secrets do not exist.
+    if: github.repository == 'radius-project/.github'
+    name: Merge Dependabot pull requests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List enrolled repositories
+        id: repositories
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          names="$(jq -r --arg owner "${OWNER}" \
+            '[.repositories[] | select(startswith($owner + "/")) | split("/")[1]] | join(",")' \
+            .github/actions/dependabot-merge/config.json)"
+          if [ -z "${names}" ]; then
+            echo "::error::No ${OWNER} repository is enrolled in .github/actions/dependabot-merge/config.json"
+            exit 1
+          fi
+          echo "names=${names}" >> "${GITHUB_OUTPUT}"
+
+      # Scheduled runs cannot read Dependabot secrets, so this uses the same App
+      # credentials stored as organization Actions secrets, limited to this
+      # repository. `workflows: write` lets the App merge updates that change
+      # workflow files.
+      - name: Get App Token
+        id: get-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.DEPENDABOT_MANAGER_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDABOT_MANAGER_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          permission-metadata: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Merge eligible Dependabot pull requests
+        uses: ./.github/actions/dependabot-merge
+        with:
+          mode: merge
+          github-token: ${{ steps.get-token.outputs.token }}
+          app-slug: ${{ steps.get-token.outputs.app-slug }}
+          repository: ${{ inputs.repository }}
+          dry-run: ${{ inputs.dry-run && 'true' || 'false' }}

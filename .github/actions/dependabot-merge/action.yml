@@ -1,0 +1,80 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-action.json
+# docs: ./README.md
+---
+name: Dependabot Merge
+description: Merge Dependabot pull requests through a ruleset bypass once they are eligible and every required check passes.
+author: radius-project
+
+inputs:
+  mode:
+    description: >-
+      `mark` records, in a comment owned by the GitHub App, that the head commit of a Dependabot pull request is eligible.
+      `merge` squash-merges the open Dependabot pull requests that have a current record.
+    required: true
+  github-token:
+    description: >-
+      GitHub App installation token. `mark` needs `pull-requests:write`. `merge` also needs `contents:write`,
+      and `workflows:write` for updates that change workflow files.
+    required: true
+  app-slug:
+    description: Slug of the GitHub App that owns the token. Only comments by `<slug>[bot]` count as a record.
+    required: true
+  eligible:
+    description: "`mark` only. `true` when the Dependabot policy allows automatic management of this update."
+    required: false
+    default: "false"
+  reason:
+    description: "`mark` only. The policy decision, shown in the record."
+    required: false
+    default: ""
+  repository:
+    description: "`merge` only. `owner/repo` to limit the run to. Empty means every repository in `config.json`."
+    required: false
+    default: ""
+  dry-run:
+    description: When `true`, log what would change and change nothing.
+    required: false
+    default: "false"
+
+outputs:
+  outcome:
+    description: "`mark` only. One of `skipped`, `stale`, `cleared`, or `marked`."
+    value: ${{ steps.run.outputs.outcome }}
+  merged:
+    description: "`merge` only. Comma-separated list of the pull requests that were merged."
+    value: ${{ steps.run.outputs.merged }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run Dependabot merge
+      id: run
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        DEPENDABOT_MERGE_ACTION_PATH: ${{ github.action_path }}
+        # Composite actions do not pass their inputs to steps, so map them to the
+        # INPUT_* names that core.getInput() reads. Keep the hyphens.
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_APP-SLUG: ${{ inputs.app-slug }}
+        INPUT_ELIGIBLE: ${{ inputs.eligible }}
+        INPUT_REASON: ${{ inputs.reason }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_DRY-RUN: ${{ inputs.dry-run }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const actionPath = process.env.DEPENDABOT_MERGE_ACTION_PATH
+          const { default: run, loadConfig } = await import(
+            `${actionPath}/dependabot-merge.mjs`
+          )
+          const result = await run({ github, context, core }, {
+            mode: core.getInput('mode'),
+            appSlug: core.getInput('app-slug'),
+            eligible: core.getInput('eligible'),
+            reason: core.getInput('reason'),
+            repository: core.getInput('repository'),
+            dryRun: core.getInput('dry-run'),
+            config: await loadConfig(actionPath)
+          })
+          core.setOutput('outcome', result.outcome ?? '')
+          core.setOutput('merged', (result.merged ?? []).join(','))

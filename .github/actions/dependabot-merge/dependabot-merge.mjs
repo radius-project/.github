@@ -1,0 +1,398 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Dependabot pull requests cannot satisfy a code-owner review, because a GitHub
+// App is never a code owner. Instead, the App is a bypass actor of a ruleset that
+// holds only the pull request review rule, and it merges eligible pull requests
+// itself. Every other rule (required checks, signatures, linear history) still
+// applies to it. Auto-merge and the merge queue ignore ruleset bypass, so the
+// merge has to be an explicit API call.
+//
+// Two modes:
+//   mark   Runs in the pull request workflow. Decides whether the head commit is
+//          eligible and records that in a comment owned by the App, bound to
+//          the exact head SHA.
+//   merge  Runs on a schedule. Squash-merges open Dependabot pull requests whose
+//          comment still matches their head SHA and that pass the checks again.
+
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+export const BOT_LOGIN = "dependabot[bot]";
+export const MARKER_PREFIX = "<!-- dependabot-merge:eligible sha=";
+const MARKER_PATTERN = /^<!-- dependabot-merge:eligible sha=([0-9a-f]{40}) -->/u;
+// Dependabot commits are authored by the bot and committed (and signed) by GitHub.
+const COMMITTER_LOGINS = new Set([BOT_LOGIN, "web-flow"]);
+// Maintainer-controlled holds from the PR status labels automation.
+const HOLD_LABELS = new Set(["pr:do-not-merge", "pr:needs-author-response"]);
+// Statuses the merge API answers with when a pull request is not ready: not
+// mergeable (405), head moved (409) or a failed precondition (422).
+const NOT_READY = new Set([405, 409, 422]);
+
+const isTrue = (value) => value === true || String(value).toLowerCase() === "true";
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function parseConfig(text) {
+  const repositories = JSON.parse(text)?.repositories;
+  if (
+    !Array.isArray(repositories) ||
+    !repositories.every((r) => typeof r === "string" && /^[\w.-]+\/[\w.-]+$/u.test(r))
+  ) {
+    throw new Error('config.json needs a "repositories" array of "owner/repo" strings');
+  }
+  return { repositories };
+}
+
+export async function loadConfig(actionPath) {
+  return parseConfig(await readFile(path.join(actionPath, "config.json"), "utf8"));
+}
+
+export function isAllowed(config, fullName) {
+  return config.repositories.some((r) => r.toLowerCase() === String(fullName).toLowerCase());
+}
+
+export function buildMarker(sha, reason) {
+  // The reason comes from Dependabot metadata; keep it to plain text so it can
+  // never close the comment early.
+  const text = String(reason ?? "").replace(/[^\w .:/-]/gu, "") || "eligible update";
+  return [
+    `${MARKER_PREFIX}${sha} -->`,
+    `Eligible for automatic merge at \`${sha.slice(0, 7)}\` (${text}). It merges once every required check passes, and a new push removes the eligibility.`
+  ].join("\n");
+}
+
+export function parseMarker(body) {
+  return MARKER_PATTERN.exec(String(body ?? ""))?.[1] ?? null;
+}
+
+// Every commit must come from Dependabot: authored by the bot, committed by the
+// bot or GitHub, and signed. `expected` is the commit count GitHub reports, so a
+// truncated list (the API stops at 250) fails instead of passing partially.
+export function commitProblems(commits, expected) {
+  const problems = [];
+  if (commits.length === 0 || commits.length !== expected) {
+    problems.push(`listed ${commits.length} commits, expected ${expected}`);
+  }
+  for (const item of commits) {
+    const short = String(item.sha).slice(0, 7);
+    if (item.author?.login !== BOT_LOGIN) {
+      problems.push(`commit ${short} is authored by ${item.author?.login ?? "an unknown user"}`);
+    }
+    if (!COMMITTER_LOGINS.has(item.committer?.login)) {
+      problems.push(`commit ${short} is committed by ${item.committer?.login ?? "an unknown user"}`);
+    }
+    if (item.commit?.verification?.verified !== true) {
+      problems.push(`commit ${short} does not have a verified signature`);
+    }
+  }
+  return problems;
+}
+
+// A commit author is free text, so authorship alone can be forged by anyone who
+// can push to the branch. The repository activity feed records who actually
+// pushed. Its newest entry must be Dependabot's push of the head commit.
+export function pushProblems(activities, headSha) {
+  const latest = activities[0];
+  if (!latest) {
+    return ["the branch has no recorded push"];
+  }
+  if (latest.after !== headSha) {
+    return ["the latest push to the branch does not end at the head commit"];
+  }
+  if (latest.actor?.login !== BOT_LOGIN) {
+    return [`the head commit was pushed by ${latest.actor?.login ?? "an unknown user"}`];
+  }
+  return [];
+}
+
+// Review state that the bypass would otherwise override: a reviewer's pending
+// change request and unresolved conversations.
+export function reviewProblems(pullRequest) {
+  const problems = [];
+  for (const review of pullRequest?.latestReviews?.nodes ?? []) {
+    if (review.state === "CHANGES_REQUESTED") {
+      problems.push(`${review.author?.login ?? "a reviewer"} requested changes`);
+    }
+  }
+  const threads = pullRequest?.reviewThreads;
+  if (threads?.nodes?.some((t) => !t.isResolved) || threads?.pageInfo?.hasNextPage) {
+    problems.push("review conversations are unresolved");
+  }
+  return problems;
+}
+
+export function holdProblems(labels) {
+  return (labels ?? [])
+    .map((l) => String(l.name ?? l).toLowerCase())
+    .filter((name) => HOLD_LABELS.has(name))
+    .map((name) => `the pull request has the ${name} label`);
+}
+
+// Checks that the pull request is Dependabot's work and nothing else. `pr` is the
+// full pull request from the API.
+export async function pullRequestProblems(github, { owner, repo, pr }, options = {}) {
+  const { attempts = 1, delayMs = 0, wait = sleep } = options;
+  const problems = [];
+  if (pr.user?.login !== BOT_LOGIN || pr.user?.type !== "Bot") {
+    problems.push(`the author is ${pr.user?.login ?? "unknown"}`);
+  }
+  if (pr.head.repo?.full_name !== pr.base.repo.full_name) {
+    problems.push("the head branch is in a fork");
+  }
+  if (!pr.head.ref.startsWith("dependabot/")) {
+    problems.push("the head branch is not a dependabot/ branch");
+  }
+  if (pr.base.ref !== pr.base.repo.default_branch) {
+    problems.push("the base is not the default branch");
+  }
+  if (problems.length > 0) {
+    return problems;
+  }
+
+  const commits = await github.paginate(github.rest.pulls.listCommits, {
+    owner,
+    repo,
+    pull_number: pr.number,
+    per_page: 100
+  });
+  problems.push(...commitProblems(commits, pr.commits));
+
+  // The activity feed can trail a fresh push by a few seconds, so retry.
+  let pushed = [];
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const { data } = await github.request("GET /repos/{owner}/{repo}/activity", {
+      owner,
+      repo,
+      ref: `refs/heads/${pr.head.ref}`,
+      direction: "desc",
+      per_page: 5
+    });
+    pushed = pushProblems(data, pr.head.sha);
+    if (pushed.length === 0) {
+      break;
+    }
+    if (attempt < attempts) {
+      await wait(delayMs);
+    }
+  }
+  return [...problems, ...pushed];
+}
+
+// Comments the App wrote to record eligibility, oldest first. Only the App's own
+// comments count; anyone can post the same text.
+export async function findMarkers(github, { owner, repo, number, appSlug }) {
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    owner,
+    repo,
+    issue_number: number,
+    per_page: 100
+  });
+  return comments
+    .filter((c) => c.user?.login === `${appSlug}[bot]` && c.user?.type === "Bot")
+    .map((c) => ({ id: c.id, body: c.body, sha: parseMarker(c.body) }))
+    .filter((c) => c.sha !== null)
+    .sort((a, b) => a.id - b.id);
+}
+
+async function clearMarkers(github, { owner, repo }, markers) {
+  for (const marker of markers) {
+    await github.rest.issues.deleteComment({ owner, repo, comment_id: marker.id });
+  }
+}
+
+export async function markEligibility({ github, context, core }, options) {
+  const { owner, repo } = context.repo;
+  const { appSlug, config } = options;
+  const eligible = isTrue(options.eligible);
+  const dryRun = isTrue(options.dryRun);
+
+  if (!isAllowed(config, `${owner}/${repo}`)) {
+    core.info(`${owner}/${repo} is not enrolled in Dependabot bypass merging. Nothing to do.`);
+    return { outcome: "skipped" };
+  }
+
+  const evaluated = context.payload.pull_request;
+  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: evaluated.number });
+  if (pr.head.sha !== evaluated.head.sha) {
+    core.info("The pull request moved to a newer commit. The run for that commit decides.");
+    return { outcome: "stale", sha: evaluated.head.sha };
+  }
+
+  const markers = await findMarkers(github, { owner, repo, number: pr.number, appSlug });
+  const problems = [];
+  if (!eligible) {
+    problems.push(`policy: ${options.reason || "manual review required"}`);
+  } else {
+    if (context.actor !== BOT_LOGIN) {
+      problems.push(`the workflow was triggered by ${context.actor}`);
+    }
+    problems.push(
+      ...(await pullRequestProblems(github, { owner, repo, pr }, { attempts: 4, delayMs: 5000, wait: options.wait }))
+    );
+  }
+
+  if (problems.length > 0) {
+    core.notice(`Not eligible for bypass merging: ${problems.join("; ")}`);
+    if (!dryRun) {
+      await clearMarkers(github, { owner, repo }, markers);
+    }
+    return { outcome: "cleared", problems };
+  }
+
+  const body = buildMarker(pr.head.sha, options.reason);
+  core.info(`Eligible at ${pr.head.sha}.`);
+  if (dryRun) {
+    return { outcome: "marked", sha: pr.head.sha, dryRun: true };
+  }
+  const latest = markers.at(-1);
+  if (latest) {
+    if (latest.body !== body) {
+      await github.rest.issues.updateComment({ owner, repo, comment_id: latest.id, body });
+    }
+    await clearMarkers(github, { owner, repo }, markers.slice(0, -1));
+  } else {
+    await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+  }
+  return { outcome: "marked", sha: pr.head.sha };
+}
+
+const REVIEW_QUERY = `query ($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      latestReviews(first: 50) { nodes { state author { login } } }
+      reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage } }
+    }
+  }
+}`;
+
+// Decides one open pull request and returns { outcome, detail }, where outcome is
+// "merged" or "skipped". Unexpected failures throw.
+async function mergeOne(github, { owner, repo, summary, appSlug, dryRun }) {
+  const holds = holdProblems(summary.labels);
+  if (summary.draft || holds.length > 0) {
+    return { outcome: "skipped", detail: summary.draft ? "draft" : holds[0] };
+  }
+
+  const markers = await findMarkers(github, { owner, repo, number: summary.number, appSlug });
+  const marker = markers.at(-1);
+  if (!marker) {
+    return { outcome: "skipped", detail: "no merge eligibility recorded" };
+  }
+  if (marker.sha !== summary.head.sha) {
+    return { outcome: "skipped", detail: "eligibility was recorded for an older commit" };
+  }
+
+  // The list response omits the commit count, so read the full pull request.
+  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: summary.number });
+  const review = await github.graphql(REVIEW_QUERY, { owner, repo, number: summary.number });
+  const problems = [
+    ...(await pullRequestProblems(github, { owner, repo, pr })),
+    ...reviewProblems(review.repository.pullRequest)
+  ];
+  if (pr.head.sha !== marker.sha) {
+    problems.push("the head commit changed while checking");
+  }
+  if (problems.length > 0) {
+    return { outcome: "skipped", detail: problems.join("; ") };
+  }
+
+  if (dryRun) {
+    return { outcome: "skipped", detail: `dry run: would squash-merge at ${pr.head.sha}` };
+  }
+  try {
+    // `sha` makes GitHub refuse the merge if the branch moved since the checks above.
+    await github.rest.pulls.merge({
+      owner,
+      repo,
+      pull_number: pr.number,
+      merge_method: "squash",
+      sha: pr.head.sha
+    });
+    return { outcome: "merged", detail: `squash-merged at ${pr.head.sha}` };
+  } catch (error) {
+    if (NOT_READY.has(error.status)) {
+      return { outcome: "skipped", detail: `GitHub refused the merge: ${error.message}` };
+    }
+    throw error;
+  }
+}
+
+export async function mergeEligible({ github, core }, options) {
+  const { appSlug, config } = options;
+  const dryRun = isTrue(options.dryRun);
+  const only = String(options.repository ?? "").trim().toLowerCase();
+  const repositories = config.repositories.filter((r) => !only || r.toLowerCase() === only);
+  if (only && repositories.length === 0) {
+    throw new Error(`${options.repository} is not in config.json`);
+  }
+
+  const results = [];
+  for (const fullName of repositories) {
+    const [owner, repo] = fullName.split("/");
+    const { data: info } = await github.rest.repos.get({ owner, repo });
+    const open = await github.paginate(github.rest.pulls.list, {
+      owner,
+      repo,
+      state: "open",
+      base: info.default_branch,
+      per_page: 100
+    });
+    const candidates = open.filter((p) => p.user?.login === BOT_LOGIN);
+    core.info(`${fullName}: ${candidates.length} open Dependabot pull requests.`);
+    for (const summary of candidates) {
+      const where = `${fullName}#${summary.number}`;
+      let result;
+      try {
+        result = await mergeOne(github, { owner, repo, summary, appSlug, dryRun });
+      } catch (error) {
+        result = { outcome: "error", detail: error.message };
+      }
+      core.info(`${where}: ${result.outcome} - ${result.detail}`);
+      results.push({ where, ...result });
+    }
+  }
+
+  await core.summary
+    .addHeading("Dependabot merge", 2)
+    .addTable([
+      [
+        { data: "Pull request", header: true },
+        { data: "Outcome", header: true },
+        { data: "Detail", header: true }
+      ],
+      ...results.map((r) => [r.where, r.outcome, r.detail])
+    ])
+    .write();
+
+  const errors = results.filter((r) => r.outcome === "error");
+  if (errors.length > 0) {
+    core.setFailed(`${errors.length} pull requests failed unexpectedly: ${errors.map((e) => e.where).join(", ")}`);
+  }
+  return {
+    merged: results.filter((r) => r.outcome === "merged").map((r) => r.where),
+    results
+  };
+}
+
+export default async function run({ github, context, core }, options) {
+  if (options.mode === "mark") {
+    return markEligibility({ github, context, core }, options);
+  }
+  if (options.mode === "merge") {
+    return mergeEligible({ github, core }, options);
+  }
+  throw new Error(`mode must be "mark" or "merge", got "${options.mode}"`);
+}

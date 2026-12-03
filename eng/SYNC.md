@@ -29,6 +29,7 @@ This document describes the centralized file synchronization used across the `ra
   - [PR Status Labels](#pr-status-labels)
   - [Labels](#labels)
   - [Release Backports](#release-backports)
+  - [Dependabot Auto-Merge](#dependabot-auto-merge)
   - [Lockfile Registry Policy](#lockfile-registry-policy)
 - [Adding New Files to Sync](#adding-new-files-to-sync)
   - [Step 1: Add the Source File](#step-1-add-the-source-file)
@@ -359,6 +360,14 @@ All backport implementation and behavior tests live only in [the shared action d
 Radius calls `radius-project/.github/.github/actions/release-backport@main` directly with `operation: collect`, `channel`, and `output-file`; preparation may also pass comma-separated `explicit-prs` and its App token through `github-token`. The caller checks out trusted main history first. The action writes the same JSON record array used by the shared backport workflow. Radius's own plan validator consumes that file with `--backports-file` and still compares it with the approved plan; it does not contain a second collection implementation or download standalone helper scripts.
 
 Run `node --test .github/actions/*/*.test.mjs` in this repository with Node.js, Bash, Git, and jq to exercise the queue, collection, and cherry-pick behavior. Existing action CI runs the same command, including the relocated shell fixtures. These are action business-logic checks, not workflow-YAML or caller-render tests.
+
+### Dependabot Auto-Merge
+
+[`__dependabot-manager.yml`](../.github/workflows/__dependabot-manager.yml) approves and auto-merges allowed Dependabot updates in every repository that syncs the [`dependabot-manager.yml` caller](../workflow-templates/dependabot-manager.yml). In repositories whose ruleset requires a code-owner review, that approval cannot satisfy the rule, because a GitHub App cannot be a code owner. Removing the requirement would also remove it for people.
+
+The [Dependabot Merge action](../.github/actions/dependabot-merge/README.md) solves this with a ruleset bypass for the App, so the required checks stay in force. The manager records which commit is eligible, and the scheduled [`dependabot-merger.yml`](../.github/workflows/dependabot-merger.yml), which is not synced, squash-merges it through the API once GitHub accepts the merge. Auto-merge and the merge queue ignore ruleset bypass, so they cannot do this. The organization ruleset and the script that applies it are in [`eng/rulesets/`](./rulesets/README.md).
+
+It is enrolled by repository in [`config.json`](../.github/actions/dependabot-merge/config.json), and initially only **`radius-project/bicep-types-aws`** is. Any other repository behaves as before, so the shared reusable workflow stays safe to change at `@main`. Enrolling a repository needs no caller change, but it does need a ruleset change. Follow [Add a repository](./rulesets/README.md#add-a-repository).
 
 ### Lockfile Registry Policy
 
