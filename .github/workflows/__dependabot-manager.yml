@@ -130,6 +130,7 @@ jobs:
           mode: mark
           github-token: ${{ steps.github-app-token.outputs.token }}
           app-slug: ${{ steps.github-app-token.outputs.app-slug }}
+          marker-key: ${{ secrets.DEPENDABOT_MANAGER_BOT_PRIVATE_KEY }}
           repositories: ${{ vars.DEPENDABOT_MERGE_REPOSITORIES }}
           eligible: ${{ steps.policy.outputs.auto_manage }}
           reason: ${{ steps.policy.outputs.reason }}

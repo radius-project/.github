@@ -14,6 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 // Dependabot pull requests cannot satisfy a code-owner review, because a GitHub
 // App is never a code owner. Instead, the App is a bypass actor of a ruleset that
 // holds only the pull request review rule, and it merges eligible pull requests
@@ -33,7 +35,8 @@ limitations under the License.
 
 export const BOT_LOGIN = "dependabot[bot]";
 export const MARKER_PREFIX = "<!-- dependabot-merge:eligible sha=";
-const MARKER_PATTERN = /^<!-- dependabot-merge:eligible sha=([0-9a-f]{40}) -->/u;
+const MARKER_PATTERN =
+  /^<!-- dependabot-merge:eligible sha=([0-9a-f]{40}) signature=([0-9a-f]{64}) -->/u;
 // Dependabot commits are authored by the bot and committed (and signed) by GitHub.
 const COMMITTER_LOGINS = new Set([BOT_LOGIN, "web-flow"]);
 const MERGE_METHODS = new Set(["squash", "merge", "rebase"]);
@@ -78,18 +81,35 @@ export function parseMergeMethod(value) {
   return method;
 }
 
-export function buildMarker(sha, reason) {
+function markerSignature(sha, { owner, repo, number }, markerKey) {
+  if (!markerKey) {
+    throw new Error("marker-key is required to authenticate eligibility records");
+  }
+  const identity = `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}:${sha}`;
+  return createHmac("sha256", markerKey).update(identity).digest("hex");
+}
+
+export function buildMarker(sha, reason, identity, markerKey) {
   // The reason comes from Dependabot metadata; keep it to plain text so it can
   // never close the comment early.
   const text = String(reason ?? "").replace(/[^\w .:/-]/gu, "") || "eligible update";
+  const signature = markerSignature(sha, identity, markerKey);
   return [
-    `${MARKER_PREFIX}${sha} -->`,
+    `${MARKER_PREFIX}${sha} signature=${signature} -->`,
     `Eligible for automatic merge at \`${sha.slice(0, 7)}\` (${text}). It merges once every required check passes, and a new push removes the eligibility.`
   ].join("\n");
 }
 
-export function parseMarker(body) {
-  return MARKER_PATTERN.exec(String(body ?? ""))?.[1] ?? null;
+export function parseMarker(body, identity, markerKey) {
+  const match = MARKER_PATTERN.exec(String(body ?? ""));
+  if (!match) {
+    return null;
+  }
+  const [, sha, signature] = match;
+  const expected = markerSignature(sha, identity, markerKey);
+  return timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+    ? sha
+    : null;
 }
 
 // Every commit must come from Dependabot: authored by the bot, committed by the
@@ -206,9 +226,12 @@ export async function pullRequestProblems(github, { owner, repo, pr }, options =
   return [...problems, ...pushed];
 }
 
-// Comments the App wrote to record eligibility, oldest first. Only the App's own
-// comments count; anyone can post the same text.
-export async function findMarkers(github, { owner, repo, number, appSlug }) {
+// App-authored marker comments, oldest first. A valid HMAC is required because
+// repository writers can edit a comment without changing its original author.
+export async function findMarkers(
+  github,
+  { owner, repo, number, appSlug, markerKey }
+) {
   const comments = await github.paginate(github.rest.issues.listComments, {
     owner,
     repo,
@@ -217,8 +240,15 @@ export async function findMarkers(github, { owner, repo, number, appSlug }) {
   });
   return comments
     .filter((c) => c.user?.login === `${appSlug}[bot]` && c.user?.type === "Bot")
-    .map((c) => ({ id: c.id, body: c.body, sha: parseMarker(c.body) }))
-    .filter((c) => c.sha !== null)
+    .map((c) => ({
+      id: c.id,
+      body: c.body,
+      sha: parseMarker(c.body, { owner, repo, number }, markerKey)
+    }))
+    .filter(
+      (c) =>
+        c.sha !== null || String(c.body ?? "").startsWith(MARKER_PREFIX)
+    )
     .sort((a, b) => a.id - b.id);
 }
 
@@ -230,7 +260,7 @@ async function clearMarkers(github, { owner, repo }, markers) {
 
 export async function markEligibility({ github, context, core }, options) {
   const { owner, repo } = context.repo;
-  const { appSlug } = options;
+  const { appSlug, markerKey } = options;
   const eligible = isTrue(options.eligible);
   const dryRun = isTrue(options.dryRun);
   const repositories = parseRepositories(options.repositories);
@@ -248,7 +278,13 @@ export async function markEligibility({ github, context, core }, options) {
     return { outcome: "stale", sha: evaluated.head.sha };
   }
 
-  const markers = await findMarkers(github, { owner, repo, number: pr.number, appSlug });
+  const markers = await findMarkers(github, {
+    owner,
+    repo,
+    number: pr.number,
+    appSlug,
+    markerKey
+  });
   const problems = [];
   if (!eligible) {
     problems.push(`policy: ${options.reason || "manual review required"}`);
@@ -269,7 +305,12 @@ export async function markEligibility({ github, context, core }, options) {
     return { outcome: "cleared", problems };
   }
 
-  const body = buildMarker(pr.head.sha, options.reason);
+  const body = buildMarker(
+    pr.head.sha,
+    options.reason,
+    { owner, repo, number: pr.number },
+    markerKey
+  );
   core.info(`Eligible at ${pr.head.sha}.`);
   if (dryRun) {
     return { outcome: "marked", sha: pr.head.sha, dryRun: true };
@@ -286,24 +327,78 @@ export async function markEligibility({ github, context, core }, options) {
   return { outcome: "marked", sha: pr.head.sha };
 }
 
-const REVIEW_QUERY = `query ($owner: String!, $repo: String!, $number: Int!) {
+const REVIEW_QUERY = `query ($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      latestReviews(first: 50) { nodes { state author { login } } }
+      latestOpinionatedReviews(first: 100, after: $cursor) {
+        nodes { state author { login } }
+        pageInfo { hasNextPage endCursor }
+      }
       reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage } }
     }
   }
 }`;
 
+async function getReviewState(github, { owner, repo, number }) {
+  const reviews = [];
+  let reviewThreads;
+  let cursor = null;
+  const cursors = new Set();
+  do {
+    const response = await github.graphql(REVIEW_QUERY, {
+      owner,
+      repo,
+      number,
+      cursor
+    });
+    const pullRequest = response.repository.pullRequest;
+    const opinionated = pullRequest.latestOpinionatedReviews;
+    if (!opinionated?.pageInfo || !Array.isArray(opinionated.nodes)) {
+      throw new Error(`Invalid reviewer response for ${owner}/${repo}#${number}`);
+    }
+    reviews.push(...opinionated.nodes);
+    reviewThreads ??= pullRequest.reviewThreads;
+    if (
+      opinionated.pageInfo.hasNextPage &&
+      (!opinionated.pageInfo.endCursor ||
+        cursors.has(opinionated.pageInfo.endCursor))
+    ) {
+      throw new Error(
+        `Missing or repeated reviewer cursor for ${owner}/${repo}#${number}`
+      );
+    }
+    cursor = opinionated.pageInfo.hasNextPage
+      ? opinionated.pageInfo.endCursor
+      : null;
+    if (cursor) {
+      cursors.add(cursor);
+    }
+  } while (cursor);
+  return { latestReviews: { nodes: reviews }, reviewThreads };
+}
+
 // Decides one open pull request and returns { outcome, detail }, where outcome is
 // "merged" or "skipped". Unexpected failures throw.
-async function mergeOne(github, { owner, repo, summary, appSlug, dryRun, mergeMethod, holdLabels }) {
-  const holds = holdProblems(summary.labels, holdLabels);
-  if (summary.draft || holds.length > 0) {
-    return { outcome: "skipped", detail: summary.draft ? "draft" : holds[0] };
+async function mergeOne(
+  github,
+  {
+    owner,
+    repo,
+    summary,
+    appSlug,
+    markerKey,
+    dryRun,
+    mergeMethod,
+    holdLabels
   }
-
-  const markers = await findMarkers(github, { owner, repo, number: summary.number, appSlug });
+) {
+  const markers = await findMarkers(github, {
+    owner,
+    repo,
+    number: summary.number,
+    appSlug,
+    markerKey
+  });
   const marker = markers.at(-1);
   if (!marker) {
     return { outcome: "skipped", detail: "no merge eligibility recorded" };
@@ -314,10 +409,18 @@ async function mergeOne(github, { owner, repo, summary, appSlug, dryRun, mergeMe
 
   // The list response omits the commit count, so read the full pull request.
   const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: summary.number });
-  const review = await github.graphql(REVIEW_QUERY, { owner, repo, number: summary.number });
+  const holds = holdProblems(pr.labels, holdLabels);
+  if (pr.draft || holds.length > 0) {
+    return { outcome: "skipped", detail: pr.draft ? "draft" : holds[0] };
+  }
+  const review = await getReviewState(github, {
+    owner,
+    repo,
+    number: summary.number
+  });
   const problems = [
     ...(await pullRequestProblems(github, { owner, repo, pr })),
-    ...reviewProblems(review.repository.pullRequest)
+    ...reviewProblems(review)
   ];
   if (pr.head.sha !== marker.sha) {
     problems.push("the head commit changed while checking");
@@ -327,7 +430,10 @@ async function mergeOne(github, { owner, repo, summary, appSlug, dryRun, mergeMe
   }
 
   if (dryRun) {
-    return { outcome: "skipped", detail: `dry run: would merge (${mergeMethod}) at ${pr.head.sha}` };
+    return {
+      outcome: "skipped",
+      detail: `dry run: local eligibility checks passed; GitHub merge readiness was not tested (would merge with ${mergeMethod} at ${pr.head.sha})`
+    };
   }
   try {
     // `sha` makes GitHub refuse the merge if the branch moved since the checks above.
@@ -348,7 +454,7 @@ async function mergeOne(github, { owner, repo, summary, appSlug, dryRun, mergeMe
 }
 
 export async function mergeEligible({ github, context, core }, options) {
-  const { appSlug } = options;
+  const { appSlug, markerKey } = options;
   const dryRun = isTrue(options.dryRun);
   const mergeMethod = parseMergeMethod(options.mergeMethod);
   const holdLabels = parseList(options.holdLabels, /[\n,]+/u);
@@ -358,26 +464,41 @@ export async function mergeEligible({ github, context, core }, options) {
   const results = [];
   for (const fullName of repositories) {
     const [owner, repo] = fullName.split("/");
-    const { data: info } = await github.rest.repos.get({ owner, repo });
-    const open = await github.paginate(github.rest.pulls.list, {
-      owner,
-      repo,
-      state: "open",
-      base: info.default_branch,
-      per_page: 100
-    });
-    const candidates = open.filter((p) => p.user?.login === BOT_LOGIN);
-    core.info(`${fullName}: ${candidates.length} open Dependabot pull requests.`);
-    for (const summary of candidates) {
-      const where = `${fullName}#${summary.number}`;
-      let result;
-      try {
-        result = await mergeOne(github, { owner, repo, summary, appSlug, dryRun, mergeMethod, holdLabels });
-      } catch (error) {
-        result = { outcome: "error", detail: error.message };
+    try {
+      const { data: info } = await github.rest.repos.get({ owner, repo });
+      const open = await github.paginate(github.rest.pulls.list, {
+        owner,
+        repo,
+        state: "open",
+        base: info.default_branch,
+        per_page: 100
+      });
+      const candidates = open.filter((p) => p.user?.login === BOT_LOGIN);
+      core.info(`${fullName}: ${candidates.length} open Dependabot pull requests.`);
+      for (const summary of candidates) {
+        const where = `${fullName}#${summary.number}`;
+        let result;
+        try {
+          result = await mergeOne(github, {
+            owner,
+            repo,
+            summary,
+            appSlug,
+            markerKey,
+            dryRun,
+            mergeMethod,
+            holdLabels
+          });
+        } catch (error) {
+          result = { outcome: "error", detail: error.message };
+        }
+        core.info(`${where}: ${result.outcome} - ${result.detail}`);
+        results.push({ where, ...result });
       }
-      core.info(`${where}: ${result.outcome} - ${result.detail}`);
-      results.push({ where, ...result });
+    } catch (error) {
+      const result = { outcome: "error", detail: error.message };
+      core.info(`${fullName}: ${result.outcome} - ${result.detail}`);
+      results.push({ where: fullName, ...result });
     }
   }
 

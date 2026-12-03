@@ -19,6 +19,9 @@ inputs:
   app-slug:
     description: Slug of the GitHub App that owns the token. Only comments by `<slug>[bot]` count as a record.
     required: true
+  marker-key:
+    description: Shared secret used to authenticate eligibility records. Use the same App private key in both modes.
+    required: true
   eligible:
     description: "`mark` only. `true` when the Dependabot policy allows automatic management of this update."
     required: false
@@ -67,6 +70,7 @@ runs:
         # INPUT_* names that core.getInput() reads. Keep the hyphens.
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_APP-SLUG: ${{ inputs.app-slug }}
+        INPUT_MARKER-KEY: ${{ inputs.marker-key }}
         INPUT_ELIGIBLE: ${{ inputs.eligible }}
         INPUT_REASON: ${{ inputs.reason }}
         INPUT_REPOSITORIES: ${{ inputs.repositories }}
@@ -83,6 +87,7 @@ runs:
           const result = await run({ github, context, core }, {
             mode: core.getInput('mode'),
             appSlug: core.getInput('app-slug'),
+            markerKey: core.getInput('marker-key'),
             eligible: core.getInput('eligible'),
             reason: core.getInput('reason'),
             repositories: core.getInput('repositories'),

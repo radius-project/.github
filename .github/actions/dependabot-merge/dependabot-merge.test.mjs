@@ -33,6 +33,8 @@ import run, {
 const SHA = "a".repeat(40);
 const OLD_SHA = "b".repeat(40);
 const APP = "radius-dependabot-manager";
+const MARKER_KEY = "the same secret in mark and merge";
+const IDENTITY = { owner: "o", repo: "r", number: 7 };
 const HOLD_LABELS = "pr:do-not-merge,\npr:needs-author-response";
 
 function pull(overrides = {}) {
@@ -59,7 +61,11 @@ function botCommit(overrides = {}) {
 }
 
 function appComment(id, sha, login = `${APP}[bot]`, type = "Bot") {
-  return { id, user: { login, type }, body: buildMarker(sha, "eligible") };
+  return {
+    id,
+    user: { login, type },
+    body: buildMarker(sha, "eligible", IDENTITY, MARKER_KEY)
+  };
 }
 
 // In-memory GitHub client. It serves the same pull requests for every repository
@@ -68,14 +74,25 @@ function appComment(id, sha, login = `${APP}[bot]`, type = "Bot") {
 // call fail with that HTTP status.
 function fakeGitHub({
   pulls = [pull()],
+  listedPulls = pulls,
   commits = [botCommit()],
   activity = [{ after: SHA, actor: { login: "dependabot[bot]" } }],
   comments = [],
   reviews = [],
   threads = [],
-  mergeStatus
+  mergeStatus,
+  graphqlPages,
+  repoError,
+  listError
 } = {}) {
-  const state = { comments: [...comments], merges: [], listed: [], activityCalls: 0, nextId: 1000 };
+  const state = {
+    comments: [...comments],
+    merges: [],
+    listed: [],
+    activityCalls: 0,
+    graphqlCursors: [],
+    nextId: 1000
+  };
   const github = {
     state,
     paginate: async (method, params) => (await method(params)).data,
@@ -83,20 +100,39 @@ function fakeGitHub({
       state.activityCalls += 1;
       return { data: typeof activity === "function" ? activity(state.activityCalls) : activity };
     },
-    graphql: async () => ({
-      repository: {
-        pullRequest: {
-          latestReviews: { nodes: reviews },
-          reviewThreads: { nodes: threads, pageInfo: { hasNextPage: false } }
-        }
+    graphql: async (_query, { cursor }) => {
+      state.graphqlCursors.push(cursor);
+      if (graphqlPages) {
+        return graphqlPages[cursor ?? "first"];
       }
-    }),
+      return {
+        repository: {
+          pullRequest: {
+            latestOpinionatedReviews: {
+              nodes: reviews,
+              pageInfo: { hasNextPage: false, endCursor: null }
+            },
+            reviewThreads: { nodes: threads, pageInfo: { hasNextPage: false } }
+          }
+        }
+      };
+    },
     rest: {
-      repos: { get: async () => ({ data: { default_branch: "main" } }) },
+      repos: {
+        get: async ({ repo }) => {
+          if (repo === repoError) {
+            throw new Error(`repository ${repo} unavailable`);
+          }
+          return { data: { default_branch: "main" } };
+        }
+      },
       pulls: {
         list: async ({ owner, repo }) => {
+          if (repo === listError) {
+            throw new Error(`pull requests for ${repo} unavailable`);
+          }
           state.listed.push(`${owner}/${repo}`);
-          return { data: pulls };
+          return { data: listedPulls };
         },
         get: async ({ pull_number }) => ({ data: pulls.find((p) => p.number === pull_number) }),
         listCommits: async () => ({ data: commits }),
@@ -157,7 +193,16 @@ function mark(github, options = {}, context = markContext()) {
   const core = fakeCore();
   return run(
     { github, context, core },
-    { mode: "mark", appSlug: APP, repositories: "o/r", eligible: "true", reason: "eligible npm patch update", wait: async () => {}, ...options }
+    {
+      mode: "mark",
+      appSlug: APP,
+      markerKey: MARKER_KEY,
+      repositories: "o/r",
+      eligible: "true",
+      reason: "eligible npm patch update",
+      wait: async () => {},
+      ...options
+    }
   ).then((result) => ({ result, core }));
 }
 
@@ -165,7 +210,14 @@ function merge(github, options = {}) {
   const core = fakeCore();
   return run(
     { github, context: markContext(), core },
-    { mode: "merge", appSlug: APP, repositories: "o/r", holdLabels: HOLD_LABELS, ...options }
+    {
+      mode: "merge",
+      appSlug: APP,
+      markerKey: MARKER_KEY,
+      repositories: "o/r",
+      holdLabels: HOLD_LABELS,
+      ...options
+    }
   ).then((result) => ({ result, core }));
 }
 
@@ -193,12 +245,14 @@ test("the merge method defaults to squash and rejects unknown values", () => {
 });
 
 test("marker round-trips the SHA and strips markup from the reason", () => {
-  const body = buildMarker(SHA, "eligible --> <script>x</script> update");
-  assert.equal(parseMarker(body), SHA);
-  assert.equal(body.split("\n")[0], `<!-- dependabot-merge:eligible sha=${SHA} -->`);
+  const body = buildMarker(SHA, "eligible --> <script>x</script> update", IDENTITY, MARKER_KEY);
+  assert.equal(parseMarker(body, IDENTITY, MARKER_KEY), SHA);
+  assert.match(body.split("\n")[0], new RegExp(`^<!-- dependabot-merge:eligible sha=${SHA} signature=[0-9a-f]{64} -->$`, "u"));
   assert.ok(!body.includes("<script>"));
-  assert.equal(parseMarker(`text\n${body}`), null);
-  assert.equal(parseMarker("<!-- dependabot-merge:eligible sha=abc -->"), null);
+  assert.equal(parseMarker(`text\n${body}`, IDENTITY, MARKER_KEY), null);
+  assert.equal(parseMarker("<!-- dependabot-merge:eligible sha=abc -->", IDENTITY, MARKER_KEY), null);
+  assert.equal(parseMarker(body.replace(SHA, OLD_SHA), IDENTITY, MARKER_KEY), null);
+  assert.equal(parseMarker(body, { ...IDENTITY, number: 8 }, MARKER_KEY), null);
 });
 
 test("commits must be authored by Dependabot, committed by it or GitHub, and signed", () => {
@@ -235,6 +289,41 @@ test("requested changes and open conversations block the merge", () => {
   assert.match(reviewProblems({ reviewThreads: { nodes: [], pageInfo: { hasNextPage: true } } })[0], /unresolved/u);
 });
 
+test("review lookup retains active change requests and paginates all reviewers", async () => {
+  const firstPage = {
+    repository: {
+      pullRequest: {
+        latestOpinionatedReviews: {
+          nodes: Array.from({ length: 100 }, () => ({ state: "APPROVED" })),
+          pageInfo: { hasNextPage: true, endCursor: "cursor1" }
+        },
+        reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } }
+      }
+    }
+  };
+  const secondPage = {
+    repository: {
+      pullRequest: {
+        latestOpinionatedReviews: {
+          nodes: [
+            { state: "CHANGES_REQUESTED", author: { login: "alice" } }
+          ],
+          pageInfo: { hasNextPage: false, endCursor: null }
+        },
+        reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } }
+      }
+    }
+  };
+  const github = fakeGitHub({
+    comments: [appComment(1, SHA)],
+    graphqlPages: { first: firstPage, cursor1: secondPage }
+  });
+  const { result } = await merge(github);
+  assert.equal(result.results[0].outcome, "skipped", result.results[0].detail);
+  assert.match(result.results[0].detail, /alice requested changes/u);
+  assert.deepEqual(github.state.graphqlCursors, [null, "cursor1"]);
+});
+
 test("mark does nothing in a repository that is not listed", async () => {
   const github = fakeGitHub();
   const { result } = await mark(github, { repositories: "o/other" });
@@ -254,7 +343,7 @@ test("mark records the exact head SHA of an eligible Dependabot pull request", a
   const { result } = await mark(github);
   assert.equal(result.outcome, "marked");
   assert.equal(github.state.comments.length, 1);
-  assert.equal(parseMarker(github.state.comments[0].body), SHA);
+  assert.equal(parseMarker(github.state.comments[0].body, IDENTITY, MARKER_KEY), SHA);
 });
 
 test("mark moves the existing record to the new SHA and drops duplicates", async () => {
@@ -262,7 +351,7 @@ test("mark moves the existing record to the new SHA and drops duplicates", async
   await mark(github);
   assert.equal(github.state.comments.length, 1);
   assert.equal(github.state.comments[0].id, 2);
-  assert.equal(parseMarker(github.state.comments[0].body), SHA);
+  assert.equal(parseMarker(github.state.comments[0].body, IDENTITY, MARKER_KEY), SHA);
 });
 
 test("mark waits for the activity feed to catch up with the push", async () => {
@@ -333,7 +422,7 @@ test("mark changes nothing in a dry run", async () => {
   const github = fakeGitHub({ comments: [appComment(1, OLD_SHA)] });
   const { result } = await mark(github, { dryRun: "true" });
   assert.equal(result.outcome, "marked");
-  assert.equal(parseMarker(github.state.comments[0].body), OLD_SHA);
+  assert.equal(parseMarker(github.state.comments[0].body, IDENTITY, MARKER_KEY), OLD_SHA);
 });
 
 test("merge squash-merges an eligible pull request pinned to its head SHA", async () => {
@@ -352,6 +441,14 @@ test("merge only skips a pull request that is not ready", async () => {
     "a record for an older commit": { comments: [appComment(1, OLD_SHA)] },
     "a record written by a person": { comments: [appComment(1, SHA, "alice", "User")] },
     "a record written by another bot": { comments: [appComment(1, SHA, "other-app[bot]")] },
+    "a marker edited without the signing key": {
+      comments: [
+        {
+          ...appComment(1, OLD_SHA),
+          body: buildMarker(SHA, "eligible", IDENTITY, "wrong secret")
+        }
+      ]
+    },
     "a draft": { pulls: [pull({ draft: true })], comments: [appComment(1, SHA)] },
     "a hold label": { pulls: [pull({ labels: [{ name: "PR:Do-Not-Merge" }] })], comments: [appComment(1, SHA)] },
     "requested changes": {
@@ -395,6 +492,23 @@ test("merge retries later when GitHub says checks are pending, failing or the br
   }
 });
 
+test("merge rechecks current draft status and hold labels after fetching the pull request", async () => {
+  for (const currentPull of [
+    pull({ draft: true }),
+    pull({ labels: [{ name: "PR:Do-Not-Merge" }] }),
+    pull({ labels: [{ name: "PR:Needs-Author-Response" }] })
+  ]) {
+    const github = fakeGitHub({
+      listedPulls: [pull()],
+      pulls: [currentPull],
+      comments: [appComment(1, SHA)]
+    });
+    const { result } = await merge(github);
+    assert.equal(result.results[0].outcome, "skipped");
+    assert.deepEqual(github.state.merges, []);
+  }
+});
+
 test("merge fails the run on an unexpected API error but keeps going", async () => {
   const github = fakeGitHub({ comments: [appComment(1, SHA)], mergeStatus: 500 });
   const { result, core } = await merge(github);
@@ -406,7 +520,8 @@ test("merge does not merge in a dry run", async () => {
   const github = fakeGitHub({ comments: [appComment(1, SHA)] });
   const { result } = await merge(github, { dryRun: "true" });
   assert.deepEqual(result.merged, []);
-  assert.match(result.results[0].detail, /would merge \(squash\)/u);
+  assert.match(result.results[0].detail, /GitHub merge readiness was not tested/u);
+  assert.match(result.results[0].detail, /would merge with squash/u);
   assert.deepEqual(github.state.merges, []);
 });
 
@@ -437,6 +552,22 @@ test("merge covers every listed repository and defaults to the current one", asy
   const current = fakeGitHub();
   await merge(current, { repositories: "" });
   assert.deepEqual(current.state.listed, ["o/r"]);
+});
+
+test("merge records repository lookup failures and continues through the list", async () => {
+  const github = fakeGitHub({
+    comments: [appComment(1, SHA)],
+    repoError: "bad",
+    listError: "blocked"
+  });
+  const { result } = await merge(github, {
+    repositories: "o/bad,o/blocked,o/r"
+  });
+  assert.deepEqual(github.state.listed, ["o/r"]);
+  assert.deepEqual(
+    result.results.map(({ where, outcome }) => [where, outcome]),
+    [["o/bad", "error"], ["o/blocked", "error"], ["o/r#7", "merged"]]
+  );
 });
 
 test("merge rejects a repository name without an owner", async () => {

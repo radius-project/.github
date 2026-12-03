@@ -76,9 +76,8 @@ jobs:
           echo "names=$(IFS=,; echo "${names[*]}")" >> "${GITHUB_OUTPUT}"
 
       # Scheduled runs cannot read Dependabot secrets, so this uses the same App
-      # credentials stored as organization Actions secrets, limited to this
-      # repository. `workflows: write` lets the App merge updates that change
-      # workflow files.
+      # credentials stored as organization Actions secrets. The token is limited
+      # to the enrolled repositories; `workflows: write` merges workflow updates.
       - name: Get App Token
         id: get-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -98,6 +97,7 @@ jobs:
           mode: merge
           github-token: ${{ steps.get-token.outputs.token }}
           app-slug: ${{ steps.get-token.outputs.app-slug }}
+          marker-key: ${{ secrets.DEPENDABOT_MANAGER_BOT_PRIVATE_KEY }}
           repositories: ${{ steps.repositories.outputs.list }}
           merge-method: squash
           # Maintainer holds from the PR status labels automation.
