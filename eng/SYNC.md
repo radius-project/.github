@@ -15,6 +15,12 @@ This document describes the centralized file synchronization used across the `ra
   - [Authentication](#authentication)
 - [Configuration Files](#configuration-files)
   - [`.github/sync.yml` - Sync Configuration](#githubsyncyml---sync-configuration)
+- [Sync Baseline](#sync-baseline)
+  - [Sync Cohort](#sync-cohort)
+  - [Baseline Files](#baseline-files)
+  - [Exceptions](#exceptions)
+  - [Prerequisites and Caveats](#prerequisites-and-caveats)
+  - [Rollout](#rollout)
 - [Sync Templates](#sync-templates)
   - [Dependency Configuration](#dependency-configuration)
   - [Repository-Specific Lint Configuration](#repository-specific-lint-configuration)
@@ -28,7 +34,7 @@ This document describes the centralized file synchronization used across the `ra
   - [Examples](#examples)
   - [Workflow Relationship Diagram](#workflow-relationship-diagram)
   - [Usage Pattern](#usage-pattern)
-  - [PR Author Assignment (Radius PoC)](#pr-author-assignment-radius-poc)
+  - [PR Author Assignment](#pr-author-assignment)
   - [Stale Pull Requests](#stale-pull-requests)
   - [PR Status Labels](#pr-status-labels)
   - [Labels](#labels)
@@ -172,28 +178,77 @@ This is the heart of the sync. It defines:
 
 ```yaml
 group:
-  repos: |
-    radius-project/.github
-    radius-project/repo-a
-    radius-project/repo-b@custom-branch   # Can specify different branches
-    # ... more repos
+  - repos: &all_sync_repos |   # The sync cohort, defined once
+      radius-project/.github
+      radius-project/repo-a
+      # ... more repos
+    files:
+      - source: workflow-templates/<template-name>.yml
+        dest: .github/workflows/<template-name>.yml
 
-  files:
-    - source: sync-templates/LICENSE
-      dest: LICENSE
-
-    - source: sync-templates/.gitattributes
-      dest: .gitattributes
-
-    - source: workflow-templates/<template-name>.yml
-      dest: .github/workflows/<template-name>.yml
+  - repos: *all_sync_repos     # Reuse the cohort in another group
+    files:
+      - source: sync-templates/<file>
+        dest: <file>
 ```
 
 **Key Features:**
 
 - Uses [nunjucks templating](https://mozilla.github.io/nunjucks/templating.html) for advanced configurations
-- Supports branch specification with `@branch` syntax
+- Supports branch specification with `@branch` syntax; the cohort lists repositories without it so sync PRs target each default branch
 - Supports directory patterns and exclusions
+
+---
+
+## Sync Baseline
+
+This repository is the single source of truth for the shared files of every repository in the [sync cohort](#sync-cohort). Change a synced file here, not in the target repository; the next sync overwrites downstream edits.
+
+### Sync Cohort
+
+The cohort is every non-archived `radius-project` repository whose `sync` custom property is `true`. The pinned `raven-actions/repo-files-sync` release accepts only explicit repository lists, not a custom-property selector, so the first group in [`.github/sync.yml`](../.github/sync.yml) defines the list once as the YAML anchor `all_sync_repos`. Groups that apply to the whole cohort reuse it with `repos: *all_sync_repos`. Repositories are listed without `@branch`, so sync PRs target each default branch: `edge` for `docs` and `samples`, `main` elsewhere.
+
+The cohort has 17 repositories: `.github`, `ai-extensions`, `bicep-types-aws`, `blog`, `community`, `dashboard`, `deployment-engine`, `docs`, `internal-issues`, `lab`, `on-call`, `recipes`, `resource-types-contrib`, `roadmap`, `samples`, `website` and `wellknown`. When a repository's `sync` property or archive state changes, regenerate the list, update the anchor, and review that repository's narrower groups and Dependabot ecosystems:
+
+```bash
+gh api --paginate orgs/radius-project/repos \
+  --jq '.[] | select((.archived | not) and .custom_properties.sync == "true") | .full_name' | sort
+```
+
+`radius`, `terraform-private-modules` and `resource-types-verification` have `sync=false`, and `skills` is archived. Their existing mappings are kept unchanged in a separate section of `sync.yml`; do not add files or repositories there.
+
+### Baseline Files
+
+| Scope | Repositories | Files |
+| --- | --- | --- |
+| Baseline | Whole cohort | Workflows `pr-title.yml`, `pr-author.yml`, `dependabot-manager.yml`, `dependabot-failures.yml`, `issue-metrics.yml` and `lockfile-registry-policy.yml`; `.github/pull_request_template.md`; `.markdownlint.yml`, `.shellcheckrc` and `.yamllint.yml` linters; `.github/dependabot.yml` |
+| Public | Cohort except `deployment-engine`, `internal-issues`, `on-call` and `wellknown` | `LICENSE`, `.gitattributes`, `.editorconfig`, `.markdownlint-cli2.yaml`, `.prettierrc.yml`, `CODEOWNERS` and `dependency-review.yml` |
+| PR status labels | Cohort except `wellknown` | `pr-status-labels.yml`, `pr-review-signal.yml` and `labels.yml` workflows and the rendered `.github/labels.yml` |
+| Opt-in | Listed per group | Release backports, spellcheck, stale PRs and Copilot instructions |
+
+Each `.github/dependabot.yml` declares only the ecosystems and manifest directories present in that repository; see [Dependency Configuration](#dependency-configuration). Release, content-publishing, deployment and validation workflows (for example Hugo publishing and Bicep validation) stay repository-owned because they differ per repository.
+
+### Exceptions
+
+| Repository | Not synced | Reason |
+| --- | --- | --- |
+| `deployment-engine` | `.editorconfig`, `.gitattributes`, `dependency-review.yml` | Private without GitHub Advanced Security, which dependency review needs. Its C# `.editorconfig` and `.gitattributes` are enforced by `dotnet format --verify-no-changes`. |
+| `internal-issues` | `LICENSE`, `CODEOWNERS`, `dependency-review.yml` | Private and confidential, without GitHub Advanced Security. It has no license and no `maintainers-`/`approvers-` teams. |
+| `on-call` | `LICENSE`, `CODEOWNERS` | Private, with no license and no `maintainers-`/`approvers-` teams. It has GitHub Advanced Security, so it gets dependency review. Its custom digest workflow stays local. |
+| `wellknown` | `LICENSE`, `CODEOWNERS`, `.editorconfig`, `.gitattributes`, `.markdownlint-cli2.yaml`, `.prettierrc.yml`, `.cspell.yml`, `dependency-review.yml`, PR status labels | Its configs differ in behavior; see [Repository-Specific Lint Configuration](#repository-specific-lint-configuration). Its `pr.yml` already calls the shared dependency review behind an approval gate. Its own labels workflow deletes unlisted labels. |
+
+### Prerequisites and Caveats
+
+- **PR titles.** `Check PR title` reports on every cohort PR and merge group. Only `wellknown`'s ruleset requires it; elsewhere it flags non-Conventional titles without blocking merges. Making it required is a separate ruleset decision.
+- **Dependabot manager.** The App credentials `DEPENDABOT_MANAGER_BOT_CLIENT_ID` and `DEPENDABOT_MANAGER_BOT_PRIVATE_KEY` must be visible to each repository as Dependabot secrets, and the App must be installed with the [required permissions](../.github/actions/dependabot-merge/README.md#prerequisites); otherwise the manager's runs fail. Eligible non-major updates, including security updates, are approved and auto-merged, or handed to the scheduler in repositories listed in `DEPENDABOT_MERGE_REPOSITORIES`. Merges are gated only by each repository's required checks: `on-call` has none and `internal-issues` requires only DCO. In `wellknown`, PRs changed by its lint auto-fix need a manual merge; see [Wellknown cutover](../.github/actions/dependabot-merge/README.md#wellknown-cutover).
+- **Scheduled runs.** `pr-status-labels.yml` reconciles every 15 minutes. On the private `deployment-engine`, `internal-issues` and `on-call` each short run bills at least one Actions minute, about 2,900 minutes a month per repository. `issue-metrics.yml` opens weekly and monthly report issues, and `dependabot-failures.yml` keeps one `test-failure` issue open while updates fail.
+- **`pull_request_target`.** `pr-author.yml` and `pr-status-labels.yml` run only trusted code from this repository; each repository's Actions policy must allow `pull_request_target`.
+
+### Rollout
+
+1. Merge the central change first; synced callers reference reusable workflows at `@main`.
+2. The Sync workflow opens one pull request per repository. Review and merge each. Required checks and rulesets are unchanged.
+3. For `wellknown`, merge [radius-project/wellknown#188](https://github.com/radius-project/wellknown/pull/188) before any sync pull request that adds `pr-author.yml` or `dependabot-manager.yml`. It removes the local assignee workflow and the embedded Dependabot manager in the same change that adds the exact synced callers. Never merge a sync-only addition first, or two handlers run.
 
 ---
 
@@ -215,11 +270,11 @@ Files placed in this directory are copied directly to the destination path speci
 
 Dependabot configuration is rendered from [`sync-templates/.github/dependabot.yml.njk`](../sync-templates/.github/dependabot.yml.njk). Declare applicable ecosystems and manifest directories in [`.github/sync.yml`](../.github/sync.yml), not in downstream copies. The template supplies the existing weekly schedule, cooldown, labels, grouping and commit prefixes.
 
-`roadmap` and `on-call` use the Actions-only configuration. `lab` additionally covers its nested Python requirements, three npm packages, five Dockerfiles and four Terraform recipe directories. These enrollments only add `.github/dependabot.yml`; they do not enroll repositories in new approval or auto-merge workflows. `on-call` keeps its custom digest workflow, and `internal-issues` remains outside central sync enrollment.
+Every cohort repository has a `.github/dependabot.yml`. `roadmap`, `on-call`, `internal-issues`, `community` and `recipes` use the Actions-only configuration. `lab` additionally covers its nested Python requirements, three npm packages, five Dockerfiles and four Terraform recipe directories, and `docs` covers the pip requirements in `/.github/scripts`. Updates are managed by the baseline [Dependabot manager](#dependabot-auto-merge). Repository owners can opt in further manifests, such as floating-tag Dockerfiles or example and fixture manifests, by adding them here.
 
 ### Repository-Specific Lint Configuration
 
-`wellknown` syncs only the behaviorally equivalent `.markdownlint.yml`, `.shellcheckrc` and `.yamllint.yml` from the generic lint configuration. Its `.markdownlint-cli2.yaml` exclusions, `.prettierrc.yml` formatting options and `.cspell.yml` patterns and exclusions remain local because replacing them would change lint behavior. The `Check Lint` and `Check Terraform` jobs, unique lint auto-fix and fork-skipping author assignment remain repository-owned. Its dependency-review job retains local event and approval gating while calling the central [`__dependency-review.yml`](../.github/workflows/__dependency-review.yml) implementation. Its embedded Dependabot manager is replaced atomically by the standard caller as described under [Dependabot Auto-Merge](#dependabot-auto-merge).
+`wellknown` syncs only the behaviorally equivalent `.markdownlint.yml`, `.shellcheckrc` and `.yamllint.yml` from the generic lint configuration. Its `.markdownlint-cli2.yaml` exclusions, `.prettierrc.yml` formatting options and `.cspell.yml` patterns and exclusions remain local because replacing them would change lint behavior. The `Check Lint` and `Check Terraform` jobs and unique lint auto-fix remain repository-owned. Its dependency-review job retains local event and approval gating while calling the central [`__dependency-review.yml`](../.github/workflows/__dependency-review.yml) implementation. Its local author assignment and embedded Dependabot manager are replaced atomically by the standard callers, as described under [PR Author Assignment](#pr-author-assignment) and [Dependabot Auto-Merge](#dependabot-auto-merge).
 
 ---
 
@@ -260,11 +315,11 @@ The same workflow files are synced to repositories via the sync, ensuring all re
 
 ### Conventional PR Titles
 
-[`pr-title.yml`](../workflow-templates/pr-title.yml) owns the generic Conventional Commit title check. Only `wellknown`, the existing adopter, is enrolled, at `.github/workflows/pr-title.yml`; this does not add a mandatory gate to other repositories or change rulesets.
+[`pr-title.yml`](../workflow-templates/pr-title.yml) owns the generic Conventional Commit title check. It is part of the [baseline](#baseline-files) for the whole cohort, at `.github/workflows/pr-title.yml`. Only `wellknown`'s ruleset requires it; adding it elsewhere does not change rulesets or add a mandatory gate.
 
-Unlike the usual thin callers, this template keeps a direct job named **`Check PR title`**. Wrapping it in a reusable workflow would change that required check context. It preserves validation on `opened`, `reopened`, `synchronize` and `edited`, the pinned semantic-title action and WIP handling. On `merge_group`, the job still runs but skips PR title validation, preserving the existing successful merge-queue check. It never checks out or executes PR code.
+Unlike the usual thin callers, this template keeps a direct job named **`Check PR title`**. Wrapping it in a reusable workflow would change that required check context. It preserves validation on `opened`, `reopened`, `synchronize` and `edited`, the pinned semantic-title action and WIP handling. WIP handling runs only for same-repository PRs, because fork PRs get a read-only token that cannot post its status; fork titles are still validated. On `merge_group`, the job still runs but skips PR title validation, preserving the existing successful merge-queue check. It never checks out or executes PR code.
 
-Merge the central change first, then review the normal Sync PR in `wellknown`; do not create a second title workflow or edit the downstream copy. The template's UI metadata makes it available for deliberate adoption elsewhere without automatically enrolling those repositories.
+Merge the central change first, then review the normal Sync PRs; do not create a second title workflow or edit a downstream copy.
 
 ---
 
@@ -326,21 +381,21 @@ jobs:
       pull-requests: write
 ```
 
-### PR Author Assignment (Radius PoC)
+### PR Author Assignment
 
-PR author assignment is maintained in [the reusable master workflow](../.github/workflows/__pr-author.yml) and exposed through [a thin caller template](../workflow-templates/pr-author.yml). Its matching `pr-author.properties.json` metadata makes the template discoverable in the organization's GitHub Actions UI without automatically enrolling other repositories.
+PR author assignment is maintained in [the reusable master workflow](../.github/workflows/__pr-author.yml) and exposed through [a thin caller template](../workflow-templates/pr-author.yml). Its matching `pr-author.properties.json` metadata makes the template discoverable in the organization's GitHub Actions UI.
 
 On `opened` and `reopened`, the workflow assigns a human author only when the live PR is open and has no assignees. Bot-authored, closed, and already-assigned PRs are skipped. Existing assignees are never replaced. API errors and ignored assignment requests fail the run instead of silently succeeding.
 
 The caller uses `pull_request_target` to support fork PRs. This automation is **metadata-only**: never add PR checkout, PR code execution, or untrusted PR artifacts. The caller and master grant only `pull-requests: write`, and no custom secrets are required. The externally sourced action is pinned to a full commit SHA.
 
-The dedicated PR-author group in `.github/sync.yml` initially enrolls **only `radius-project/radius`**. After the central change merges into `main`, the existing Sync workflow opens a downstream PR that adds `.github/workflows/pr-author.yml` to Radius. Merge that sync PR to activate the workflow. Other repositories, including `.github` itself, are not automatically enrolled. Existing open PRs are not backfilled; the workflow handles new or reopened PRs after activation.
+The caller is part of the [baseline](#baseline-files) for the whole cohort, at `.github/workflows/pr-author.yml`, and is kept for the existing `radius` mapping. Existing open PRs are not backfilled; the workflow handles new or reopened PRs after its sync PR merges. `wellknown` replaces its local assignee workflow, which skipped fork PRs, in the same change that adds this caller; fork PRs are then assigned too. See [Rollout](#rollout).
 
-To expand the rollout later, add approved repository names to the dedicated PR-author group rather than adding this mapping to the all-repository group. The caller follows the existing organization convention of referencing `__pr-author.yml@main`, so shared logic updates reach enrolled repositories without copying the implementation.
+The caller follows the existing organization convention of referencing `__pr-author.yml@main`, so shared logic updates reach every repository without copying the implementation.
 
 ### Stale Pull Requests
 
-[`__close-stale-prs.yml`](../.github/workflows/__close-stale-prs.yml) owns the existing PR-only stale policy shared by `docs` and `samples`. The [`close-stale-prs.yml` caller](../workflow-templates/close-stale-prs.yml) syncs to their existing `.github/workflows/close-stale-prs.yml` paths on **`edge`**, avoiding a second scheduled workflow.
+[`__close-stale-prs.yml`](../.github/workflows/__close-stale-prs.yml) owns the existing PR-only stale policy shared by `docs` and `samples`. The [`close-stale-prs.yml` caller](../workflow-templates/close-stale-prs.yml) syncs to their existing `.github/workflows/close-stale-prs.yml` paths on their default branch, **`edge`**, avoiding a second scheduled workflow.
 
 The schedule remains daily at 18:00 UTC. The pinned action, Ubuntu runner, five-minute timeout, stale message and label are unchanged: mark PRs after 90 inactive days, close them after another 7 days, and never mark or close issues. Only `pull-requests: write` is granted. Merge the reusable implementation into central `main` before merging the downstream Sync PRs; no manual dispatch or settings change is needed.
 
@@ -348,9 +403,9 @@ The schedule remains daily at 18:00 UTC. The pinned action, Ubuntu runner, five-
 
 PR lifecycle labeling is maintained in [the PR Status Labels action](../.github/actions/pr-status-labels/README.md) and [its reusable workflow](../.github/workflows/__pr-status-labels.yml), which loads the action from the same commit with the `$/` self-repository syntax. Three thin caller templates are synced together: [`pr-status-labels.yml`](../workflow-templates/pr-status-labels.yml), the read-only [`pr-review-signal.yml`](../workflow-templates/pr-review-signal.yml) relay, and [`labels.yml`](../workflow-templates/labels.yml), which applies the repository's centrally managed `.github/labels.yml` (see [Labels](#labels)).
 
-The dedicated PR status labels group in `.github/sync.yml` enrolls **`radius-project/.github`, `ai-extensions`, `dashboard`, `docs@edge`, `lab`, `radius`, `recipes`, `resource-types-contrib`, and `website`**. Add a repository to that group only after its own lifecycle-label workflows are removed, so only one writer updates its labels. See [Opting a repository in](../.github/actions/pr-status-labels/README.md#opting-a-repository-in).
+The dedicated PR status labels group in `.github/sync.yml` enrolls **every cohort repository except `wellknown`**, plus the existing `radius` mapping. `wellknown` keeps its own labels workflow, which deletes labels its file does not list. Add a repository to that group only after its own lifecycle-label workflows are removed, so only one writer updates its labels. See [Opting a repository in](../.github/actions/pr-status-labels/README.md#opting-a-repository-in).
 
-`docs` is synced to `edge`, its default branch.
+`docs` and `samples` are synced to `edge`, their default branch.
 
 The release-impact check (`PR Required Labels`) is Radius-only and is not part of this group.
 
@@ -391,7 +446,7 @@ Run `node --test .github/actions/*/*.test.mjs` in this repository with Node.js, 
 
 ### Dependabot Auto-Merge
 
-[`__dependabot-manager.yml`](../.github/workflows/__dependabot-manager.yml) approves allowed Dependabot updates in repositories that sync the [`dependabot-manager.yml` caller](../workflow-templates/dependabot-manager.yml). The App's approval cannot satisfy a code-owner requirement.
+[`__dependabot-manager.yml`](../.github/workflows/__dependabot-manager.yml) approves allowed Dependabot updates in repositories that sync the [`dependabot-manager.yml` caller](../workflow-templates/dependabot-manager.yml), which is part of the [baseline](#baseline-files) for the whole cohort. The App's approval cannot satisfy a code-owner requirement.
 
 The manager records which Dependabot head is eligible. The scheduled [`dependabot-merger.yml`](../.github/workflows/dependabot-merger.yml), which is not synced, checks the active rules of each enrolled default branch. With no queue rule it keeps the direct, head-pinned review-bypass merge. On a required queue it never merges directly or updates the PR branch. Scheduled queue admission is enabled for `radius-project/radius` and `radius-project/wellknown`: after genuine required approval and passing head checks, the merger submits at most one eligible head per repository per run. GitHub's required merge-group checks gate the eventual merge. Other enrolled queue repositories wait for maintainers; per-PR auto-merge is not armed in enrolled queue repositories.
 
@@ -403,9 +458,9 @@ The repositories are listed in the organization Actions variable `DEPENDABOT_MER
 
 [`__lockfile-registry-policy.yml`](../.github/workflows/__lockfile-registry-policy.yml) checks registry references in tracked lockfiles and package-source configuration, using the [shared action](../.github/actions/lockfile-registry-policy/README.md) from the same commit. The defaults block `*.pkgs.visualstudio.com` and `pkgs.dev.azure.com`. Repositories can replace the list using the `LOCKFILE_BLOCKED_REGISTRIES` Actions variable; hostname and HTTP(S) URL patterns support `*` and `?`.
 
-The lockfile registry policy group in [`.github/sync.yml`](../.github/sync.yml) enrolls **all currently unarchived organization repositories**. The existing [Sync workflow](../.github/workflows/sync.yml) distributes [the thin caller](../workflow-templates/lockfile-registry-policy.yml) through its normal pull requests and `repo-sync` branch prefix; no separate sync workflow is needed. `docs` and `samples` keep their explicit `edge` targets, which are their default branches, and other repositories use their default branches. Other shared-file groups are unchanged.
+The caller is part of the [baseline](#baseline-files) for the whole cohort, and the existing `radius` and `resource-types-verification` mappings are kept. The existing [Sync workflow](../.github/workflows/sync.yml) distributes [the thin caller](../workflow-templates/lockfile-registry-policy.yml) through its normal pull requests and `repo-sync` branch prefix; no separate sync workflow is needed. Every repository receives it on its default branch.
 
-Merge the shared implementation first, then merge the generated downstream sync PRs to activate checks. The Files Sync App must have access to every listed repository, including private and internal repositories, and permission to update workflow files. Maintain the group's repository list as repositories are added or archived. See the action documentation for package-manager coverage, override precedence, binary-file behavior, and the limits of checking committed source references without restoring dependencies.
+Merge the shared implementation first, then merge the generated downstream sync PRs to activate checks. The Files Sync App must have access to every listed repository, including private and internal repositories, and permission to update workflow files. See the action documentation for package-manager coverage, override precedence, binary-file behavior, and the limits of checking committed source references without restoring dependencies.
 
 ---
 
@@ -441,18 +496,17 @@ Push to `main` branch. The sync workflow will automatically:
 
 ## Target Repositories
 
-The sync targets repositories defined in `.github/sync.yml`. Example structure:
+The sync targets the [sync cohort](#sync-cohort) defined by the `all_sync_repos` anchor in `.github/sync.yml`, plus the kept mappings for repositories outside it. Narrower groups list subsets of the cohort.
 
-| Repository                    | Branch   | Notes                        |
-|-------------------------------|----------|------------------------------|
-| `radius-project/.github`      | main     | This repository (self-sync)  |
-| `radius-project/main-project` | main     | Main project repository      |
-| `radius-project/docs`         | **edge** | Custom branch example        |
-| `radius-project/website`      | main     |                              |
-| `radius-project/samples`      | **edge** | Custom branch example        |
-| ...                           | ...      | Add all repositories to sync |
+| Repository | Branch | Notes |
+| --- | --- | --- |
+| `radius-project/.github` | main | This repository (self-sync) |
+| `radius-project/docs` | **edge** | Default branch; listed without `@branch` |
+| `radius-project/samples` | **edge** | Default branch; listed without `@branch` |
+| `radius-project/website` | main | Default branch |
+| ... | ... | See [Sync Cohort](#sync-cohort) for the full list |
 
-> **Note:** Use `@branch` syntax in `sync.yml` to target a specific branch (e.g., `radius-project/docs@edge`).
+> **Note:** Use `@branch` syntax in `sync.yml` only to target a branch other than the default (e.g., `radius-project/repo@release`). A repository listed both with and without `@branch` gets separate sync PRs.
 
 ---
 

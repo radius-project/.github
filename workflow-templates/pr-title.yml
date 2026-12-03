@@ -32,6 +32,8 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
         uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6.1.2
         with:
-          wip: true
+          # The WIP mode posts a commit status. Fork PRs get a read-only token,
+          # so skip WIP there instead of failing on the status write.
+          wip: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           GITHUB_TOKEN: ${{ github.token }}

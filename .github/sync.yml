@@ -1,9 +1,77 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/raven-actions/repo-files-sync/main/sync.schema.json
 # docs: https://github.com/raven-actions/repo-files-sync?tab=readme-ov-file#advanced-sync-config
 # nunjucks template: https://mozilla.github.io/nunjucks/templating.html
+# Baseline, exceptions and rollout: eng/SYNC.md#sync-baseline
 ---
 group:
-  # source: https://github.com/orgs/radius-project/repositories?q=archived%3Afalse+sort%3Aname-asc
+  # ----------------------------------------------------------------------------
+  # Shared baseline - every repository in the sync cohort.
+  #
+  # The `all_sync_repos` anchor is the sync cohort: every non-archived
+  # radius-project repository whose `sync` custom property is `true`. The pinned
+  # repo-files-sync release only accepts explicit repository lists, so this is
+  # the single cohort list; reuse it with `repos: *all_sync_repos`. Refresh it
+  # when the property or archive state changes (see eng/SYNC.md#sync-cohort):
+  #   gh api --paginate orgs/radius-project/repos --jq '.[] | select((.archived | not) and .custom_properties.sync == "true") | .full_name' | sort
+  # List repositories without `@branch`: sync PRs then target each default
+  # branch (`edge` for docs and samples).
+  # ----------------------------------------------------------------------------
+  - repos: &all_sync_repos |
+      radius-project/.github
+      radius-project/ai-extensions
+      radius-project/bicep-types-aws
+      radius-project/blog
+      radius-project/community
+      radius-project/dashboard
+      radius-project/deployment-engine
+      radius-project/docs
+      radius-project/internal-issues
+      radius-project/lab
+      radius-project/on-call
+      radius-project/recipes
+      radius-project/resource-types-contrib
+      radius-project/roadmap
+      radius-project/samples
+      radius-project/website
+      radius-project/wellknown
+    files:
+      # Direct job, so the check is always named "Check PR title". It is not a
+      # required check unless a repository's ruleset requires it (wellknown).
+      - source: workflow-templates/pr-title.yml
+        dest: .github/workflows/pr-title.yml
+
+      # wellknown: merge radius-project/wellknown#188 (it replaces the local
+      # assignee workflow and the embedded Dependabot manager) before any sync
+      # PR that adds these two callers.
+      - source: workflow-templates/pr-author.yml
+        dest: .github/workflows/pr-author.yml
+
+      - source: workflow-templates/dependabot-manager.yml
+        dest: .github/workflows/dependabot-manager.yml
+
+      - source: workflow-templates/dependabot-failures.yml
+        dest: .github/workflows/dependabot-failures.yml
+
+      - source: workflow-templates/issue-metrics.yml
+        dest: .github/workflows/issue-metrics.yml
+
+      - source: workflow-templates/lockfile-registry-policy.yml
+        dest: .github/workflows/lockfile-registry-policy.yml
+
+      - source: sync-templates/.github/pull_request_template.md
+        dest: .github/pull_request_template.md
+
+      - source: sync-templates/.github/linters/.markdownlint.yml
+        dest: .github/linters/.markdownlint.yml
+
+      - source: sync-templates/.github/linters/.shellcheckrc
+        dest: .github/linters/.shellcheckrc
+
+      - source: sync-templates/.github/linters/.yamllint.yml
+        dest: .github/linters/.yamllint.yml
+
+  # Public cohort repositories: license, code owners, formatting configs and
+  # dependency review.
   - repos: |
       radius-project/.github
       radius-project/ai-extensions
@@ -11,15 +79,109 @@ group:
       radius-project/blog
       radius-project/community
       radius-project/dashboard
-      radius-project/docs@edge
+      radius-project/docs
       radius-project/lab
-      radius-project/radius
       radius-project/recipes
       radius-project/resource-types-contrib
       radius-project/roadmap
-      radius-project/samples@edge
-      radius-project/terraform-private-modules
+      radius-project/samples
       radius-project/website
+    files:
+      - source: sync-templates/LICENSE.APACHE20
+        dest: LICENSE
+
+      - source: sync-templates/.gitattributes
+        dest: .gitattributes
+
+      - source: sync-templates/.editorconfig
+        dest: .editorconfig
+
+      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
+        dest: .github/linters/.markdownlint-cli2.yaml
+
+      - source: sync-templates/.github/linters/.prettierrc.yml
+        dest: .github/linters/.prettierrc.yml
+
+      - source: sync-templates/.github/CODEOWNERS.njk
+        dest: .github/CODEOWNERS
+        template: &codeowners_template
+          maintainers_prefix: "@radius-project/maintainers-"
+          approvers_prefix: "@radius-project/approvers-"
+          oncall: "@radius-project/on-call"
+          # Repos that share an owning team instead of using their own repo
+          # name. blog and website are owned by the docs team, so they resolve
+          # to @radius-project/maintainers-docs and @radius-project/approvers-docs
+          # (docs itself already maps to the docs team via its repo name).
+          team_overrides:
+            blog: docs
+            website: docs
+          # Extra dependency paths where on-call can also approve changes.
+          oncall_paths:
+            bicep-types-aws:
+              - /bicep-types
+
+      - source: workflow-templates/dependency-review.yml
+        dest: .github/workflows/dependency-review.yml
+
+  # deployment-engine (private, no GitHub Advanced Security): no
+  # dependency-review. It keeps its own C#-specific .editorconfig and
+  # .gitattributes, which `dotnet format --verify-no-changes` enforces.
+  - repos: |
+      radius-project/deployment-engine
+    files:
+      - source: sync-templates/LICENSE.APACHE20
+        dest: LICENSE
+
+      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
+        dest: .github/linters/.markdownlint-cli2.yaml
+
+      - source: sync-templates/.github/linters/.prettierrc.yml
+        dest: .github/linters/.prettierrc.yml
+
+      - source: sync-templates/.github/CODEOWNERS.njk
+        dest: .github/CODEOWNERS
+        template: *codeowners_template
+
+  # on-call and internal-issues (private): formatting configs only. They have
+  # no LICENSE, and no maintainers-/approvers- teams for CODEOWNERS.
+  - repos: |
+      radius-project/internal-issues
+      radius-project/on-call
+    files:
+      - source: sync-templates/.gitattributes
+        dest: .gitattributes
+
+      - source: sync-templates/.editorconfig
+        dest: .editorconfig
+
+      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
+        dest: .github/linters/.markdownlint-cli2.yaml
+
+      - source: sync-templates/.github/linters/.prettierrc.yml
+        dest: .github/linters/.prettierrc.yml
+
+  # Dependency review needs GitHub Advanced Security on private repositories:
+  # on-call has it; deployment-engine and internal-issues do not.
+  - repos: |
+      radius-project/on-call
+    files:
+      - source: workflow-templates/dependency-review.yml
+        dest: .github/workflows/dependency-review.yml
+
+  # wellknown keeps its own LICENSE, CODEOWNERS, .editorconfig, .gitattributes,
+  # markdownlint-cli2, Prettier and cspell configs. Its pr.yml already calls
+  # the shared dependency review behind an approval gate, and its own labels
+  # workflow manages labels, so it is not in the dependency-review or
+  # PR status labels groups.
+
+  # ----------------------------------------------------------------------------
+  # Existing mappings for repositories outside the sync cohort (radius,
+  # terraform-private-modules and resource-types-verification have sync=false;
+  # skills is archived). Kept as they were; do not add files or repositories.
+  # ----------------------------------------------------------------------------
+  - repos: |
+      radius-project/radius
+      radius-project/terraform-private-modules
     files:
       - source: sync-templates/LICENSE.APACHE20
         dest: LICENSE
@@ -47,21 +209,7 @@ group:
 
       - source: sync-templates/.github/CODEOWNERS.njk
         dest: .github/CODEOWNERS
-        template:
-          maintainers_prefix: "@radius-project/maintainers-"
-          approvers_prefix: "@radius-project/approvers-"
-          oncall: "@radius-project/on-call"
-          # Repos that share an owning team instead of using their own repo
-          # name. blog and website are owned by the docs team, so they resolve
-          # to @radius-project/maintainers-docs and @radius-project/approvers-docs
-          # (docs itself already maps to the docs team via its repo name).
-          team_overrides:
-            blog: docs
-            website: docs
-          # Extra dependency paths where on-call can also approve changes.
-          oncall_paths:
-            bicep-types-aws:
-              - /bicep-types
+        template: *codeowners_template
 
       - source: workflow-templates/dependency-review.yml
         dest: .github/workflows/dependency-review.yml
@@ -78,99 +226,23 @@ group:
       - source: workflow-templates/pr-author.yml
         dest: .github/workflows/pr-author.yml
 
-  # deployment-engine - the generic baseline above, minus:
-  #   * .editorconfig and .gitattributes: the repo keeps its own C#-specific
-  #     files, enforced by `dotnet format --verify-no-changes`.
-  #   * dependency-review: private repo without GitHub Advanced Security.
   - repos: |
-      radius-project/deployment-engine
-    files:
-      - source: sync-templates/LICENSE.APACHE20
-        dest: LICENSE
-
-      - source: sync-templates/.github/linters/.markdownlint.yml
-        dest: .github/linters/.markdownlint.yml
-
-      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
-        dest: .github/linters/.markdownlint-cli2.yaml
-
-      - source: sync-templates/.github/linters/.prettierrc.yml
-        dest: .github/linters/.prettierrc.yml
-
-      - source: sync-templates/.github/linters/.shellcheckrc
-        dest: .github/linters/.shellcheckrc
-
-      - source: sync-templates/.github/linters/.yamllint.yml
-        dest: .github/linters/.yamllint.yml
-
-      - source: sync-templates/.github/CODEOWNERS.njk
-        dest: .github/CODEOWNERS
-        template:
-          maintainers_prefix: "@radius-project/maintainers-"
-          approvers_prefix: "@radius-project/approvers-"
-          oncall: "@radius-project/on-call"
-
-      - source: workflow-templates/dependabot-manager.yml
-        dest: .github/workflows/dependabot-manager.yml
-
-      - source: workflow-templates/dependabot-failures.yml
-        dest: .github/workflows/dependabot-failures.yml
-
-      - source: workflow-templates/issue-metrics.yml
-        dest: .github/workflows/issue-metrics.yml
-
-      - source: workflow-templates/pr-author.yml
-        dest: .github/workflows/pr-author.yml
-
-  # Lockfile registry policy - all unarchived organization repositories.
-  # Keep this list current as repositories are added or archived.
-  # source: https://github.com/orgs/radius-project/repositories?q=archived%3Afalse+sort%3Aname-asc
-  - repos: |
-      radius-project/.github
-      radius-project/ai-extensions
-      radius-project/bicep-types-aws
-      radius-project/blog
-      radius-project/community
-      radius-project/dashboard
-      radius-project/deployment-engine
-      radius-project/docs@edge
-      radius-project/lab
-      radius-project/on-call
       radius-project/radius
-      radius-project/recipes
-      radius-project/resource-types-contrib
       radius-project/resource-types-verification
-      radius-project/roadmap
-      radius-project/samples@edge
-      radius-project/website
-      radius-project/wellknown
     files:
       - source: workflow-templates/lockfile-registry-policy.yml
         dest: .github/workflows/lockfile-registry-policy.yml
 
-  # Pull request template - synced to all non-archived public repos plus the
-  # ai-extensions repo.
-  # source: https://github.com/orgs/radius-project/repositories?q=archived%3Afalse+visibility%3Apublic+sort%3Aname-asc
   - repos: |
-      radius-project/.github
-      radius-project/ai-extensions
-      radius-project/bicep-types-aws
-      radius-project/blog
-      radius-project/community
-      radius-project/dashboard
-      radius-project/docs@edge
-      radius-project/lab
       radius-project/radius
-      radius-project/recipes
-      radius-project/resource-types-contrib
-      radius-project/roadmap
-      radius-project/samples@edge
       radius-project/skills
-      radius-project/website
     files:
       - source: sync-templates/.github/pull_request_template.md
         dest: .github/pull_request_template.md
 
+  # ----------------------------------------------------------------------------
+  # Opt-in groups - repository-specific workflows and configs.
+  # ----------------------------------------------------------------------------
   - repos: |
       radius-project/radius
     files:
@@ -196,20 +268,27 @@ group:
 
   # PR status labels - lifecycle labels, the read-only review signal relay, and
   # the centrally managed .github/labels.yml with the workflow that applies it.
-  # Enrolled: .github, ai-extensions, dashboard, docs (edge), lab, radius,
-  # recipes, resource-types-contrib and website. Add repositories here only
-  # after their own lifecycle-label workflows have been removed.
-  # docs syncs to edge, its default branch.
+  # Enrolled: the sync cohort except wellknown (its own labels workflow deletes
+  # unlisted labels), plus the existing radius mapping. Add a repository only
+  # after its own lifecycle-label workflows have been removed.
   # Docs: .github/actions/pr-status-labels/README.md
   - repos: |
       radius-project/.github
       radius-project/ai-extensions
+      radius-project/bicep-types-aws
+      radius-project/blog
+      radius-project/community
       radius-project/dashboard
-      radius-project/docs@edge
+      radius-project/deployment-engine
+      radius-project/docs
+      radius-project/internal-issues
       radius-project/lab
+      radius-project/on-call
       radius-project/radius
       radius-project/recipes
       radius-project/resource-types-contrib
+      radius-project/roadmap
+      radius-project/samples
       radius-project/website
     files:
       - source: workflow-templates/pr-status-labels.yml
@@ -245,6 +324,9 @@ group:
               - name: pr:standard
                 color: EDEDED
                 description: Standard pull request
+            deployment-engine:
+              - name: pr:standard
+                color: ededed
             radius:
               - name: pr:standard
                 color: 86a16a
@@ -264,7 +346,7 @@ group:
   # the per-repo workflow instead of creating a duplicate.
   - repos: |
       radius-project/blog
-      radius-project/docs@edge
+      radius-project/docs
       radius-project/radius
       radius-project/resource-types-contrib
       radius-project/website
@@ -275,38 +357,13 @@ group:
       - source: workflow-templates/spellcheck.yml
         dest: .github/workflows/spellcheck.yaml
 
-  # Existing PR-only stale policy, preserving the workflow path and edge targets.
+  # Existing PR-only stale policy, preserving the workflow path.
   - repos: |
-      radius-project/docs@edge
-      radius-project/samples@edge
+      radius-project/docs
+      radius-project/samples
     files:
       - source: workflow-templates/close-stale-prs.yml
         dest: .github/workflows/close-stale-prs.yml
-
-  # Opt-in title validation, not a new organization-wide required gate.
-  # Keep the direct job so wellknown retains the exact "Check PR title" context.
-  - repos: |
-      radius-project/wellknown
-    files:
-      - source: workflow-templates/pr-title.yml
-        dest: .github/workflows/pr-title.yml
-
-      # Cut over atomically with removal of wellknown's embedded manager.
-      # Do not merge a sync-only addition while that job still exists.
-      - source: workflow-templates/dependabot-manager.yml
-        dest: .github/workflows/dependabot-manager.yml
-
-      # Only behaviorally equivalent configs. Keep wellknown's custom
-      # markdownlint-cli2 exclusions, Prettier options and cspell config local.
-      - source: sync-templates/.github/linters/.markdownlint.yml
-        dest: .github/linters/.markdownlint.yml
-
-      - source: sync-templates/.github/linters/.shellcheckrc
-        dest: .github/linters/.shellcheckrc
-
-      - source: sync-templates/.github/linters/.yamllint.yml
-        dest: .github/linters/.yamllint.yml
-
   # ----------------------------------------------------------------------------
   # Dependabot - generated per-repo from one universal template. Declare only the
   # package ecosystems each repo uses. For single-path configs, omit `directory` to
@@ -337,6 +394,7 @@ group:
   # github-actions only
   - repos: |
       radius-project/community
+      radius-project/internal-issues
       radius-project/on-call
       radius-project/recipes
       radius-project/roadmap
@@ -475,7 +533,7 @@ group:
             - type: devcontainers
 
   - repos: |
-      radius-project/docs@edge
+      radius-project/docs
     files:
       - source: sync-templates/.github/dependabot.yml.njk
         dest: .github/dependabot.yml
@@ -485,9 +543,11 @@ group:
             - type: devcontainers
             - type: gomod
             - type: npm
+            - type: pip
+              directory: /.github/scripts
 
   - repos: |
-      radius-project/samples@edge
+      radius-project/samples
     files:
       - source: sync-templates/.github/dependabot.yml.njk
         dest: .github/dependabot.yml

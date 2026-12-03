@@ -5,11 +5,11 @@
 
 ## PR titles
 
-[`pr-title.yml`](./pr-title.yml) validates Conventional Commit PR titles, including title edits, and preserves the existing `Check PR title` required check and merge-queue behavior. It is intentionally a direct-job template rather than a reusable-workflow caller to keep that check name unchanged. Only `wellknown` is enrolled in sync; using the template elsewhere is opt-in. See [Conventional PR Titles](../eng/SYNC.md#conventional-pr-titles).
+[`pr-title.yml`](./pr-title.yml) validates Conventional Commit PR titles, including title edits, and preserves the existing `Check PR title` required check and merge-queue behavior. It is intentionally a direct-job template rather than a reusable-workflow caller to keep that check name unchanged. It is synced to the whole [sync cohort](../eng/SYNC.md#sync-cohort); only `wellknown`'s ruleset requires the check. See [Conventional PR Titles](../eng/SYNC.md#conventional-pr-titles).
 
 ## Stale pull requests
 
-[`close-stale-prs.yml`](./close-stale-prs.yml) calls the shared PR-only stale policy daily at 18:00 UTC: mark after 90 inactive days and close after another 7 days. Issues are excluded. It replaces the existing same-path workflows in `docs@edge` and `samples@edge`. See [Stale Pull Requests](../eng/SYNC.md#stale-pull-requests).
+[`close-stale-prs.yml`](./close-stale-prs.yml) calls the shared PR-only stale policy daily at 18:00 UTC: mark after 90 inactive days and close after another 7 days. Issues are excluded. It replaces the existing same-path workflows in `docs` and `samples` on their default branch, `edge`. See [Stale Pull Requests](../eng/SYNC.md#stale-pull-requests).
 
 ## PR status labels
 
@@ -21,4 +21,4 @@
 
 ## Lockfile registry policy
 
-[`lockfile-registry-policy.yml`](./lockfile-registry-policy.yml) checks tracked lockfiles and package-source configuration across npm, Yarn, pnpm, Python, .NET, and other package ecosystems. The reusable workflow defaults to blocking `*.pkgs.visualstudio.com` and `pkgs.dev.azure.com`; target repositories can replace the list using the `LOCKFILE_BLOCKED_REGISTRIES` Actions variable without editing the synced caller. The existing Sync workflow distributes the caller to the unarchived repositories listed in its [`.github/sync.yml` group](../.github/sync.yml). See the [Lockfile Registry Policy documentation](../.github/actions/lockfile-registry-policy/README.md) for wildcard semantics, coverage, limitations, and rollout prerequisites.
+[`lockfile-registry-policy.yml`](./lockfile-registry-policy.yml) checks tracked lockfiles and package-source configuration across npm, Yarn, pnpm, Python, .NET, and other package ecosystems. The reusable workflow defaults to blocking `*.pkgs.visualstudio.com` and `pkgs.dev.azure.com`; target repositories can replace the list using the `LOCKFILE_BLOCKED_REGISTRIES` Actions variable without editing the synced caller. The existing Sync workflow distributes the caller to the [sync cohort](../eng/SYNC.md#sync-cohort) and the other repositories listed in [`.github/sync.yml`](../.github/sync.yml). See the [Lockfile Registry Policy documentation](../.github/actions/lockfile-registry-policy/README.md) for wildcard semantics, coverage, limitations, and rollout prerequisites.

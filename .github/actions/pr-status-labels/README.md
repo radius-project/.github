@@ -120,7 +120,7 @@ Release-impact labels and review or merge policy are not configured here. The re
 
 ## Opting a repository in
 
-The PR status labels group in [`.github/sync.yml`](../../sync.yml) enrolls `radius-project/.github`, `ai-extensions`, `dashboard`, `docs` (synced to `edge`, its default branch), `lab`, `radius`, `recipes`, `resource-types-contrib`, and `website`. To enroll another repository:
+The PR status labels group in [`.github/sync.yml`](../../sync.yml) enrolls every repository in the [sync cohort](../../../eng/SYNC.md#sync-cohort) except `wellknown`, which keeps its own labels workflow, plus `radius`. Each is synced to its default branch (`edge` for `docs` and `samples`). To enroll another repository:
 
 1. Remove any repository-local lifecycle-label workflows, scripts, and configuration so only one writer updates the labels.
 2. Add the repository to the PR status labels group in [`.github/sync.yml`](../../sync.yml), and add any repository-specific labels, including those in an existing `.github/labels.yml` and any existing `pr:` labels, to that group's `repo_labels` (see [Label catalog](#label-catalog)). After the change merges, the Sync workflow opens a pull request in the target repository that adds:
