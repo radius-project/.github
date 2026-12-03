@@ -78,6 +78,50 @@ group:
       - source: workflow-templates/pr-author.yml
         dest: .github/workflows/pr-author.yml
 
+  # deployment-engine - the generic baseline above, minus:
+  #   * .editorconfig and .gitattributes: the repo keeps its own C#-specific
+  #     files, enforced by `dotnet format --verify-no-changes`.
+  #   * dependency-review: private repo without GitHub Advanced Security.
+  - repos: |
+      radius-project/deployment-engine
+    files:
+      - source: sync-templates/LICENSE.APACHE20
+        dest: LICENSE
+
+      - source: sync-templates/.github/linters/.markdownlint.yml
+        dest: .github/linters/.markdownlint.yml
+
+      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
+        dest: .github/linters/.markdownlint-cli2.yaml
+
+      - source: sync-templates/.github/linters/.prettierrc.yml
+        dest: .github/linters/.prettierrc.yml
+
+      - source: sync-templates/.github/linters/.shellcheckrc
+        dest: .github/linters/.shellcheckrc
+
+      - source: sync-templates/.github/linters/.yamllint.yml
+        dest: .github/linters/.yamllint.yml
+
+      - source: sync-templates/.github/CODEOWNERS.njk
+        dest: .github/CODEOWNERS
+        template:
+          maintainers_prefix: "@radius-project/maintainers-"
+          approvers_prefix: "@radius-project/approvers-"
+          oncall: "@radius-project/on-call"
+
+      - source: workflow-templates/dependabot-manager.yml
+        dest: .github/workflows/dependabot-manager.yml
+
+      - source: workflow-templates/dependabot-failures.yml
+        dest: .github/workflows/dependabot-failures.yml
+
+      - source: workflow-templates/issue-metrics.yml
+        dest: .github/workflows/issue-metrics.yml
+
+      - source: workflow-templates/pr-author.yml
+        dest: .github/workflows/pr-author.yml
+
   # Lockfile registry policy - all unarchived organization repositories.
   # Keep this list current as repositories are added or archived.
   # source: https://github.com/orgs/radius-project/repositories?q=archived%3Afalse+sort%3Aname-asc
@@ -88,6 +132,7 @@ group:
       radius-project/blog
       radius-project/community
       radius-project/dashboard
+      radius-project/deployment-engine
       radius-project/docs@edge
       radius-project/lab
       radius-project/on-call
@@ -407,3 +452,19 @@ group:
                 - "/samples/dapr/ui"
             - type: pip
               directory: /samples/volumes/src
+
+  - repos: |
+      radius-project/deployment-engine
+    files:
+      - source: sync-templates/.github/dependabot.yml.njk
+        dest: .github/dependabot.yml
+        template:
+          ecosystems:
+            - type: github-actions
+              directories: ["/", "/.github/actions/*"]
+            - type: devcontainers
+            - type: dotnet-sdk
+            - type: nuget
+              ignore:
+                - dependency-name: "KubernetesClient"
+                  versions: [">=19.0.0"]
