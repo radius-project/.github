@@ -387,8 +387,7 @@ group:
               # radius-project/bicep-types-aws#399 moves off ts-jest.
               ignore:
                 - dependency-name: typescript
-                  update-types:
-                    - version-update:semver-major
+                  versions: [">=7.0.0"]
 
   - repos: |
       radius-project/radius
