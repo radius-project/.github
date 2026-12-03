@@ -9,7 +9,7 @@ inputs:
   mode:
     description: >-
       `mark` records, in a comment owned by the GitHub App, that the head commit of a Dependabot pull request is eligible.
-      `merge` squash-merges the open Dependabot pull requests that have a current record.
+      `merge` merges the open Dependabot pull requests that have a current record.
     required: true
   github-token:
     description: >-
@@ -27,8 +27,19 @@ inputs:
     description: "`mark` only. The policy decision, shown in the record."
     required: false
     default: ""
-  repository:
-    description: "`merge` only. `owner/repo` to limit the run to. Empty means every repository in `config.json`."
+  repositories:
+    description: >-
+      Comma or newline separated `owner/repo` names.
+      `merge` processes these repositories. `mark` does nothing unless the current repository is listed.
+      Empty means the current repository.
+    required: false
+    default: ""
+  merge-method:
+    description: "`merge` only. How to merge: `squash`, `merge` or `rebase`. The repository and its rules must allow the method."
+    required: false
+    default: squash
+  hold-labels:
+    description: "`merge` only. Comma or newline separated labels (case-insensitive) that keep a pull request from merging. Empty means none."
     required: false
     default: ""
   dry-run:
@@ -58,13 +69,15 @@ runs:
         INPUT_APP-SLUG: ${{ inputs.app-slug }}
         INPUT_ELIGIBLE: ${{ inputs.eligible }}
         INPUT_REASON: ${{ inputs.reason }}
-        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_REPOSITORIES: ${{ inputs.repositories }}
+        INPUT_MERGE-METHOD: ${{ inputs.merge-method }}
+        INPUT_HOLD-LABELS: ${{ inputs.hold-labels }}
         INPUT_DRY-RUN: ${{ inputs.dry-run }}
       with:
         github-token: ${{ inputs.github-token }}
         script: |
           const actionPath = process.env.DEPENDABOT_MERGE_ACTION_PATH
-          const { default: run, loadConfig } = await import(
+          const { default: run } = await import(
             `${actionPath}/dependabot-merge.mjs`
           )
           const result = await run({ github, context, core }, {
@@ -72,9 +85,10 @@ runs:
             appSlug: core.getInput('app-slug'),
             eligible: core.getInput('eligible'),
             reason: core.getInput('reason'),
-            repository: core.getInput('repository'),
-            dryRun: core.getInput('dry-run'),
-            config: await loadConfig(actionPath)
+            repositories: core.getInput('repositories'),
+            mergeMethod: core.getInput('merge-method'),
+            holdLabels: core.getInput('hold-labels'),
+            dryRun: core.getInput('dry-run')
           })
           core.setOutput('outcome', result.outcome ?? '')
           core.setOutput('merged', (result.merged ?? []).join(','))

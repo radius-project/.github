@@ -25,19 +25,18 @@ limitations under the License.
 //   mark   Runs in the pull request workflow. Decides whether the head commit is
 //          eligible and records that in a comment owned by the App, bound to
 //          the exact head SHA.
-//   merge  Runs on a schedule. Squash-merges open Dependabot pull requests whose
+//   merge  Runs on a schedule. Merges open Dependabot pull requests whose
 //          comment still matches their head SHA and that pass the checks again.
-
-import { readFile } from "node:fs/promises";
-import path from "node:path";
+//
+// The script has no configuration of its own. Everything a caller may want to
+// change arrives as an option, and the action maps its inputs to them.
 
 export const BOT_LOGIN = "dependabot[bot]";
 export const MARKER_PREFIX = "<!-- dependabot-merge:eligible sha=";
 const MARKER_PATTERN = /^<!-- dependabot-merge:eligible sha=([0-9a-f]{40}) -->/u;
 // Dependabot commits are authored by the bot and committed (and signed) by GitHub.
 const COMMITTER_LOGINS = new Set([BOT_LOGIN, "web-flow"]);
-// Maintainer-controlled holds from the PR status labels automation.
-const HOLD_LABELS = new Set(["pr:do-not-merge", "pr:needs-author-response"]);
+const MERGE_METHODS = new Set(["squash", "merge", "rebase"]);
 // Statuses the merge API answers with when a pull request is not ready: not
 // mergeable (405), head moved (409) or a failed precondition (422).
 const NOT_READY = new Set([405, 409, 422]);
@@ -45,23 +44,38 @@ const NOT_READY = new Set([405, 409, 422]);
 const isTrue = (value) => value === true || String(value).toLowerCase() === "true";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function parseConfig(text) {
-  const repositories = JSON.parse(text)?.repositories;
-  if (
-    !Array.isArray(repositories) ||
-    !repositories.every((r) => typeof r === "string" && /^[\w.-]+\/[\w.-]+$/u.test(r))
-  ) {
-    throw new Error('config.json needs a "repositories" array of "owner/repo" strings');
+// Splits an input into its non-empty items. Label names may contain spaces, so
+// callers choose the separator.
+export function parseList(text, separator = /[\s,]+/u) {
+  return String(text ?? "")
+    .split(separator)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function parseRepositories(text) {
+  const names = parseList(text);
+  const invalid = names.filter((name) => !/^[\w.-]+\/[\w.-]+$/u.test(name));
+  if (invalid.length > 0) {
+    throw new Error(`repositories must be owner/repo names, got: ${invalid.join(", ")}`);
   }
-  return { repositories };
+  const seen = new Set();
+  return names.filter((name) => {
+    const key = name.toLowerCase();
+    return seen.has(key) ? false : seen.add(key);
+  });
 }
 
-export async function loadConfig(actionPath) {
-  return parseConfig(await readFile(path.join(actionPath, "config.json"), "utf8"));
+export function isListed(repositories, fullName) {
+  return repositories.some((r) => r.toLowerCase() === String(fullName).toLowerCase());
 }
 
-export function isAllowed(config, fullName) {
-  return config.repositories.some((r) => r.toLowerCase() === String(fullName).toLowerCase());
+export function parseMergeMethod(value) {
+  const method = String(value || "squash").toLowerCase();
+  if (!MERGE_METHODS.has(method)) {
+    throw new Error(`merge-method must be one of ${[...MERGE_METHODS].join(", ")}, got "${value}"`);
+  }
+  return method;
 }
 
 export function buildMarker(sha, reason) {
@@ -134,10 +148,11 @@ export function reviewProblems(pullRequest) {
   return problems;
 }
 
-export function holdProblems(labels) {
+export function holdProblems(labels, holdLabels = []) {
+  const holds = new Set(holdLabels.map((name) => name.toLowerCase()));
   return (labels ?? [])
     .map((l) => String(l.name ?? l).toLowerCase())
-    .filter((name) => HOLD_LABELS.has(name))
+    .filter((name) => holds.has(name))
     .map((name) => `the pull request has the ${name} label`);
 }
 
@@ -215,12 +230,14 @@ async function clearMarkers(github, { owner, repo }, markers) {
 
 export async function markEligibility({ github, context, core }, options) {
   const { owner, repo } = context.repo;
-  const { appSlug, config } = options;
+  const { appSlug } = options;
   const eligible = isTrue(options.eligible);
   const dryRun = isTrue(options.dryRun);
+  const repositories = parseRepositories(options.repositories);
 
-  if (!isAllowed(config, `${owner}/${repo}`)) {
-    core.info(`${owner}/${repo} is not enrolled in Dependabot bypass merging. Nothing to do.`);
+  // An empty list means the caller already decided this repository takes part.
+  if (repositories.length > 0 && !isListed(repositories, `${owner}/${repo}`)) {
+    core.info(`${owner}/${repo} is not in the repositories list. Nothing to do.`);
     return { outcome: "skipped" };
   }
 
@@ -280,8 +297,8 @@ const REVIEW_QUERY = `query ($owner: String!, $repo: String!, $number: Int!) {
 
 // Decides one open pull request and returns { outcome, detail }, where outcome is
 // "merged" or "skipped". Unexpected failures throw.
-async function mergeOne(github, { owner, repo, summary, appSlug, dryRun }) {
-  const holds = holdProblems(summary.labels);
+async function mergeOne(github, { owner, repo, summary, appSlug, dryRun, mergeMethod, holdLabels }) {
+  const holds = holdProblems(summary.labels, holdLabels);
   if (summary.draft || holds.length > 0) {
     return { outcome: "skipped", detail: summary.draft ? "draft" : holds[0] };
   }
@@ -310,7 +327,7 @@ async function mergeOne(github, { owner, repo, summary, appSlug, dryRun }) {
   }
 
   if (dryRun) {
-    return { outcome: "skipped", detail: `dry run: would squash-merge at ${pr.head.sha}` };
+    return { outcome: "skipped", detail: `dry run: would merge (${mergeMethod}) at ${pr.head.sha}` };
   }
   try {
     // `sha` makes GitHub refuse the merge if the branch moved since the checks above.
@@ -318,10 +335,10 @@ async function mergeOne(github, { owner, repo, summary, appSlug, dryRun }) {
       owner,
       repo,
       pull_number: pr.number,
-      merge_method: "squash",
+      merge_method: mergeMethod,
       sha: pr.head.sha
     });
-    return { outcome: "merged", detail: `squash-merged at ${pr.head.sha}` };
+    return { outcome: "merged", detail: `merged (${mergeMethod}) at ${pr.head.sha}` };
   } catch (error) {
     if (NOT_READY.has(error.status)) {
       return { outcome: "skipped", detail: `GitHub refused the merge: ${error.message}` };
@@ -330,14 +347,13 @@ async function mergeOne(github, { owner, repo, summary, appSlug, dryRun }) {
   }
 }
 
-export async function mergeEligible({ github, core }, options) {
-  const { appSlug, config } = options;
+export async function mergeEligible({ github, context, core }, options) {
+  const { appSlug } = options;
   const dryRun = isTrue(options.dryRun);
-  const only = String(options.repository ?? "").trim().toLowerCase();
-  const repositories = config.repositories.filter((r) => !only || r.toLowerCase() === only);
-  if (only && repositories.length === 0) {
-    throw new Error(`${options.repository} is not in config.json`);
-  }
+  const mergeMethod = parseMergeMethod(options.mergeMethod);
+  const holdLabels = parseList(options.holdLabels, /[\n,]+/u);
+  const listed = parseRepositories(options.repositories);
+  const repositories = listed.length > 0 ? listed : [`${context.repo.owner}/${context.repo.repo}`];
 
   const results = [];
   for (const fullName of repositories) {
@@ -356,7 +372,7 @@ export async function mergeEligible({ github, core }, options) {
       const where = `${fullName}#${summary.number}`;
       let result;
       try {
-        result = await mergeOne(github, { owner, repo, summary, appSlug, dryRun });
+        result = await mergeOne(github, { owner, repo, summary, appSlug, dryRun, mergeMethod, holdLabels });
       } catch (error) {
         result = { outcome: "error", detail: error.message };
       }
@@ -392,7 +408,7 @@ export default async function run({ github, context, core }, options) {
     return markEligibility({ github, context, core }, options);
   }
   if (options.mode === "merge") {
-    return mergeEligible({ github, core }, options);
+    return mergeEligible({ github, context, core }, options);
   }
   throw new Error(`mode must be "mark" or "merge", got "${options.mode}"`);
 }

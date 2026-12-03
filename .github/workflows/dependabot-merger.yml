@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       repository:
-        description: Only merge in this repository (`owner/repo`). Empty means every enrolled repository.
+        description: Only merge in this repository (`owner/repo`). Empty means every repository in the DEPENDABOT_MERGE_REPOSITORIES variable.
         type: string
         required: false
         default: ""
@@ -32,8 +32,9 @@ concurrency:
 
 jobs:
   merge:
-    # Scheduled workflows also run in forks, where the secrets do not exist.
-    if: github.repository == 'radius-project/.github'
+    # Scheduled workflows also run in forks, where the secrets do not exist. The
+    # job stays off until the organization variable lists a repository.
+    if: github.repository == 'radius-project/.github' && vars.DEPENDABOT_MERGE_REPOSITORIES != ''
     name: Merge Dependabot pull requests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -45,19 +46,34 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: List enrolled repositories
+      # The organization variable is the only place that lists the repositories.
+      # Values reach the script through env, never through the script text.
+      - name: Resolve repositories
         id: repositories
         env:
           OWNER: ${{ github.repository_owner }}
+          ENROLLED: ${{ vars.DEPENDABOT_MERGE_REPOSITORIES }}
+          ONLY: ${{ inputs.repository }}
         run: |
-          names="$(jq -r --arg owner "${OWNER}" \
-            '[.repositories[] | select(startswith($owner + "/")) | split("/")[1]] | join(",")' \
-            .github/actions/dependabot-merge/config.json)"
-          if [ -z "${names}" ]; then
-            echo "::error::No ${OWNER} repository is enrolled in .github/actions/dependabot-merge/config.json"
+          mapfile -t enrolled < <(printf '%s' "${ENROLLED}" | tr -s ',[:space:]' '\n' | sed '/^$/d' | sort -fu)
+          selected=()
+          for repo in "${enrolled[@]}"; do
+            owner="${repo%%/*}"
+            if [ "${owner,,}" != "${OWNER,,}" ]; then
+              echo "::error::${repo} is not in ${OWNER}. The App token can only cover one owner."
+              exit 1
+            fi
+            if [ -z "${ONLY}" ] || [ "${repo,,}" = "${ONLY,,}" ]; then
+              selected+=("${repo}")
+            fi
+          done
+          if [ "${#selected[@]}" -eq 0 ]; then
+            echo "::error::No repository to merge in. Check the DEPENDABOT_MERGE_REPOSITORIES variable and the repository input."
             exit 1
           fi
-          echo "names=${names}" >> "${GITHUB_OUTPUT}"
+          names=("${selected[@]#*/}")
+          echo "list=$(IFS=,; echo "${selected[*]}")" >> "${GITHUB_OUTPUT}"
+          echo "names=$(IFS=,; echo "${names[*]}")" >> "${GITHUB_OUTPUT}"
 
       # Scheduled runs cannot read Dependabot secrets, so this uses the same App
       # credentials stored as organization Actions secrets, limited to this
@@ -82,5 +98,10 @@ jobs:
           mode: merge
           github-token: ${{ steps.get-token.outputs.token }}
           app-slug: ${{ steps.get-token.outputs.app-slug }}
-          repository: ${{ inputs.repository }}
+          repositories: ${{ steps.repositories.outputs.list }}
+          merge-method: squash
+          # Maintainer holds from the PR status labels automation.
+          hold-labels: |
+            pr:do-not-merge
+            pr:needs-author-response
           dry-run: ${{ inputs.dry-run && 'true' || 'false' }}

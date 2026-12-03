@@ -21,9 +21,11 @@ import { test } from "node:test";
 import run, {
   buildMarker,
   commitProblems,
-  isAllowed,
-  parseConfig,
+  isListed,
+  parseList,
   parseMarker,
+  parseMergeMethod,
+  parseRepositories,
   pushProblems,
   reviewProblems
 } from "./dependabot-merge.mjs";
@@ -31,7 +33,7 @@ import run, {
 const SHA = "a".repeat(40);
 const OLD_SHA = "b".repeat(40);
 const APP = "radius-dependabot-manager";
-const CONFIG = { repositories: ["o/r"] };
+const HOLD_LABELS = "pr:do-not-merge,\npr:needs-author-response";
 
 function pull(overrides = {}) {
   return {
@@ -60,9 +62,10 @@ function appComment(id, sha, login = `${APP}[bot]`, type = "Bot") {
   return { id, user: { login, type }, body: buildMarker(sha, "eligible") };
 }
 
-// In-memory GitHub client for one repository. `activity` may be a function of the
-// call number to model the feed trailing a fresh push. `mergeStatus` makes the
-// merge call fail with that HTTP status.
+// In-memory GitHub client. It serves the same pull requests for every repository
+// and records which ones were listed. `activity` may be a function of the call
+// number to model the feed trailing a fresh push. `mergeStatus` makes the merge
+// call fail with that HTTP status.
 function fakeGitHub({
   pulls = [pull()],
   commits = [botCommit()],
@@ -72,7 +75,7 @@ function fakeGitHub({
   threads = [],
   mergeStatus
 } = {}) {
-  const state = { comments: [...comments], merges: [], activityCalls: 0, nextId: 1000 };
+  const state = { comments: [...comments], merges: [], listed: [], activityCalls: 0, nextId: 1000 };
   const github = {
     state,
     paginate: async (method, params) => (await method(params)).data,
@@ -91,7 +94,10 @@ function fakeGitHub({
     rest: {
       repos: { get: async () => ({ data: { default_branch: "main" } }) },
       pulls: {
-        list: async () => ({ data: pulls }),
+        list: async ({ owner, repo }) => {
+          state.listed.push(`${owner}/${repo}`);
+          return { data: pulls };
+        },
         get: async ({ pull_number }) => ({ data: pulls.find((p) => p.number === pull_number) }),
         listCommits: async () => ({ data: commits }),
         merge: async (params) => {
@@ -151,7 +157,7 @@ function mark(github, options = {}, context = markContext()) {
   const core = fakeCore();
   return run(
     { github, context, core },
-    { mode: "mark", appSlug: APP, config: CONFIG, eligible: "true", reason: "eligible npm patch update", wait: async () => {}, ...options }
+    { mode: "mark", appSlug: APP, repositories: "o/r", eligible: "true", reason: "eligible npm patch update", wait: async () => {}, ...options }
   ).then((result) => ({ result, core }));
 }
 
@@ -159,16 +165,31 @@ function merge(github, options = {}) {
   const core = fakeCore();
   return run(
     { github, context: markContext(), core },
-    { mode: "merge", appSlug: APP, config: CONFIG, ...options }
+    { mode: "merge", appSlug: APP, repositories: "o/r", holdLabels: HOLD_LABELS, ...options }
   ).then((result) => ({ result, core }));
 }
 
-test("config only accepts owner/repo names and matches them case-insensitively", () => {
-  const config = parseConfig('{"repositories": ["Radius-Project/bicep-types-aws"]}');
-  assert.equal(isAllowed(config, "radius-project/bicep-types-aws"), true);
-  assert.equal(isAllowed(config, "radius-project/docs"), false);
-  assert.throws(() => parseConfig('{"repositories": ["bicep-types-aws"]}'));
-  assert.throws(() => parseConfig("{}"));
+test("repositories are owner/repo names, de-duplicated and matched case-insensitively", () => {
+  const repositories = parseRepositories("Radius-Project/bicep-types-aws,\nradius-project/docs radius-project/BICEP-types-aws");
+  assert.deepEqual(repositories, ["Radius-Project/bicep-types-aws", "radius-project/docs"]);
+  assert.equal(isListed(repositories, "radius-project/bicep-types-aws"), true);
+  assert.equal(isListed(repositories, "radius-project/blog"), false);
+  assert.deepEqual(parseRepositories(" \n"), []);
+  assert.deepEqual(parseRepositories(undefined), []);
+  assert.throws(() => parseRepositories("bicep-types-aws"), /owner\/repo/u);
+  assert.throws(() => parseRepositories("o/r, o/r/extra"), /o\/r\/extra/u);
+});
+
+test("lists split on the separator that the caller picks and drop empty items", () => {
+  assert.deepEqual(parseList("a, b\nc"), ["a", "b", "c"]);
+  assert.deepEqual(parseList("do not merge,\n needs author ", /[\n,]+/u), ["do not merge", "needs author"]);
+  assert.deepEqual(parseList(undefined), []);
+});
+
+test("the merge method defaults to squash and rejects unknown values", () => {
+  assert.equal(parseMergeMethod(""), "squash");
+  assert.equal(parseMergeMethod("Rebase"), "rebase");
+  assert.throws(() => parseMergeMethod("fast-forward"), /merge-method must be/u);
 });
 
 test("marker round-trips the SHA and strips markup from the reason", () => {
@@ -214,12 +235,18 @@ test("requested changes and open conversations block the merge", () => {
   assert.match(reviewProblems({ reviewThreads: { nodes: [], pageInfo: { hasNextPage: true } } })[0], /unresolved/u);
 });
 
-test("mark does nothing in a repository that is not enrolled", async () => {
+test("mark does nothing in a repository that is not listed", async () => {
   const github = fakeGitHub();
-  const { result } = await mark(github, { config: { repositories: ["o/other"] } });
+  const { result } = await mark(github, { repositories: "o/other" });
   assert.equal(result.outcome, "skipped");
   assert.equal(github.state.comments.length, 0);
   assert.equal(github.state.activityCalls, 0);
+});
+
+test("mark acts on the current repository when no list is given", async () => {
+  const github = fakeGitHub();
+  const { result } = await mark(github, { repositories: "" });
+  assert.equal(result.outcome, "marked");
 });
 
 test("mark records the exact head SHA of an eligible Dependabot pull request", async () => {
@@ -379,12 +406,41 @@ test("merge does not merge in a dry run", async () => {
   const github = fakeGitHub({ comments: [appComment(1, SHA)] });
   const { result } = await merge(github, { dryRun: "true" });
   assert.deepEqual(result.merged, []);
-  assert.match(result.results[0].detail, /would squash-merge/u);
+  assert.match(result.results[0].detail, /would merge \(squash\)/u);
   assert.deepEqual(github.state.merges, []);
 });
 
-test("merge refuses a repository that is not in the config", async () => {
-  await assert.rejects(merge(fakeGitHub(), { repository: "o/other" }), /not in config\.json/u);
+test("merge uses the merge method that the caller asks for", async () => {
+  const github = fakeGitHub({ comments: [appComment(1, SHA)] });
+  const { result } = await merge(github, { mergeMethod: "rebase" });
+  assert.deepEqual(result.merged, ["o/r#7"]);
+  assert.equal(github.state.merges[0].merge_method, "rebase");
+  await assert.rejects(merge(fakeGitHub(), { mergeMethod: "other" }), /merge-method must be/u);
+});
+
+test("merge holds back only the labels that the caller lists", async () => {
+  const labels = [{ name: "Needs-Review" }];
+  const held = fakeGitHub({ pulls: [pull({ labels })], comments: [appComment(1, SHA)] });
+  await merge(held, { holdLabels: "needs-review" });
+  assert.deepEqual(held.state.merges, []);
+
+  const free = fakeGitHub({ pulls: [pull({ labels })], comments: [appComment(1, SHA)] });
+  await merge(free, { holdLabels: "" });
+  assert.equal(free.state.merges.length, 1);
+});
+
+test("merge covers every listed repository and defaults to the current one", async () => {
+  const github = fakeGitHub();
+  await merge(github, { repositories: "o/r, o/other\no/r" });
+  assert.deepEqual(github.state.listed, ["o/r", "o/other"]);
+
+  const current = fakeGitHub();
+  await merge(current, { repositories: "" });
+  assert.deepEqual(current.state.listed, ["o/r"]);
+});
+
+test("merge rejects a repository name without an owner", async () => {
+  await assert.rejects(merge(fakeGitHub(), { repositories: "other" }), /owner\/repo/u);
 });
 
 test("an unknown mode is rejected", async () => {
