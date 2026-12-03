@@ -3,6 +3,8 @@
 - [Creating workflow templates for your organization](https://docs.github.com/en/actions/how-tos/reuse-automations/create-workflow-templates)
 - [Metadata file requirements](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#metadata-file-requirements)
 
+The [shared baseline](../eng/SYNC.md#baseline-files) syncs six explicitly allowlisted workflow files from this directory; it does not copy this README, UI metadata or opt-in workflows, and never deletes repository-owned workflows. Cohort-wide Dependabot manager enrollment proposes a reviewable downstream PR, not credential readiness. In particular, `internal-issues` and `on-call` must not merge that PR before an administrator verifies the [App and Dependabot-secret prerequisites](../eng/SYNC.md#prerequisites-and-caveats).
+
 ## PR titles
 
 [`pr-title.yml`](./pr-title.yml) validates Conventional Commit PR titles, including title edits, and preserves the existing `Check PR title` required check and merge-queue behavior. It is intentionally a direct-job template rather than a reusable-workflow caller to keep that check name unchanged. It is synced to the whole [sync cohort](../eng/SYNC.md#sync-cohort); only `wellknown`'s ruleset requires the check. See [Conventional PR Titles](../eng/SYNC.md#conventional-pr-titles).

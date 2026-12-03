@@ -35,28 +35,22 @@ group:
       radius-project/website
       radius-project/wellknown
     files:
-      # Direct job, so the check is always named "Check PR title". It is not a
-      # required check unless a repository's ruleset requires it (wellknown).
-      - source: workflow-templates/pr-title.yml
-        dest: .github/workflows/pr-title.yml
-
-      # wellknown: merge radius-project/wellknown#188 (it replaces the local
-      # assignee workflow and the embedded Dependabot manager) before any sync
-      # PR that adds these two callers.
-      - source: workflow-templates/pr-author.yml
-        dest: .github/workflows/pr-author.yml
-
-      - source: workflow-templates/dependabot-manager.yml
-        dest: .github/workflows/dependabot-manager.yml
-
-      - source: workflow-templates/dependabot-failures.yml
-        dest: .github/workflows/dependabot-failures.yml
-
-      - source: workflow-templates/issue-metrics.yml
-        dest: .github/workflows/issue-metrics.yml
-
-      - source: workflow-templates/lockfile-registry-policy.yml
-        dest: .github/workflows/lockfile-registry-policy.yml
+      # Only these callers: never copy template UI metadata or opt-in workflows,
+      # and never delete repository-owned workflows from the target directory.
+      # pr-title stays a direct job named "Check PR title", not a new required gate.
+      # wellknown: merge radius-project/wellknown#188 before the consumer sync.
+      # internal-issues/on-call: do not merge the downstream sync PR until an
+      # admin verifies the manager App grants and Dependabot-scope credentials.
+      - source: workflow-templates/
+        dest: .github/workflows/
+        include: |
+          pr-title.yml
+          pr-author.yml
+          dependabot-manager.yml
+          dependabot-failures.yml
+          issue-metrics.yml
+          lockfile-registry-policy.yml
+        deleteOrphaned: false
 
       - source: sync-templates/.github/pull_request_template.md
         dest: .github/pull_request_template.md
@@ -371,140 +365,116 @@ group:
   # Template: sync-templates/.github/dependabot.yml.njk
   # ----------------------------------------------------------------------------
 
-  - repos: |
-      radius-project/.github
+  - repos: *all_sync_repos
     files:
       - source: sync-templates/.github/dependabot.yml.njk
         dest: .github/dependabot.yml
         template:
-          ecosystems:
-            - type: github-actions
-              directories: ["/", "/workflow-templates", "/.github/actions/*"]
+          repo_ecosystems:
+            .github:
+              - type: github-actions
+                directories: ["/", "/workflow-templates", "/.github/actions/*"]
+            ai-extensions:
+              - type: github-actions
+              - type: npm
+            bicep-types-aws:
+              - type: github-actions
+              - type: gitsubmodule
+              - type: devcontainers
+              - type: gomod
+                directory: /src/aws-type-downloader
+              - type: npm
+                directory: /src/aws-type-generator
+            blog:
+              - type: github-actions
+              - type: gomod
+              - type: npm
+            community: &actions_only_ecosystems
+              - type: github-actions
+            dashboard:
+              - type: github-actions
+              - type: npm
+              - type: devcontainers
+            deployment-engine:
+              - type: github-actions
+                directories: ["/", "/.github/actions/*"]
+              - type: devcontainers
+              - type: dotnet-sdk
+              - type: nuget
+                ignore:
+                  - dependency-name: "KubernetesClient"
+                    versions: [">=19.0.0"]
+            docs:
+              - type: github-actions
+              - type: devcontainers
+              - type: gomod
+              - type: npm
+              - type: pip
+                directory: /.github/scripts
+            internal-issues: *actions_only_ecosystems
+            lab:
+              - type: github-actions
+              - type: pip
+                directory: /001-customer-support-agent/src/agent-runtime
+              - type: npm
+                directories:
+                  - /002-order-console/src/fulfillment-worker
+                  - /002-order-console/src/orders-api
+                  - /002-order-console/src/ui
+              - type: docker
+                directories:
+                  - /001-customer-support-agent/src/agent-runtime
+                  - /001-customer-support-agent/src/web
+                  - /002-order-console/src/fulfillment-worker
+                  - /002-order-console/src/orders-api
+                  - /002-order-console/src/ui
+              - type: terraform
+                directories:
+                  - /002-order-console/radius/recipes/azure/pubsub
+                  - /002-order-console/radius/recipes/azure/statestore
+                  - /002-order-console/radius/recipes/kubernetes/pubsub
+                  - /002-order-console/radius/recipes/kubernetes/statestore
+            on-call: *actions_only_ecosystems
+            recipes: *actions_only_ecosystems
+            resource-types-contrib:
+              - type: github-actions
+              - type: gomod
+              - type: devcontainers
+            roadmap: *actions_only_ecosystems
+            samples:
+              - type: github-actions
+              - type: gomod
+                directory: /samples/aws-sqs
+              - type: devcontainers
+              - type: gitsubmodule
+              - type: npm
+                directories:
+                  - "/playwright"
+                  - "/samples/dapr/nodeapp"
+                  - "/samples/demo"
+                  - "/samples/demo/client"
+                ignore:
+                  - dependency-name: "*"
+                    update-types:
+                      - "version-update:semver-minor"
+                      - "version-update:semver-major"
+              - type: nuget
+                directories:
+                  - "/samples/aws"
+                  - "/samples/dapr/ui"
+              - type: pip
+                directory: /samples/volumes/src
+            website:
+              - type: github-actions
+              - type: gomod
+              - type: npm
+            wellknown:
+              - type: github-actions
+              - type: devcontainers
+              - type: opentofu
+                directories: ["/**/*"]
 
-  - repos: |
-      radius-project/ai-extensions
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: npm
-
-  # github-actions only
-  - repos: |
-      radius-project/community
-      radius-project/internal-issues
-      radius-project/on-call
-      radius-project/recipes
-      radius-project/roadmap
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-
-  - repos: |
-      radius-project/lab
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: pip
-              directory: /001-customer-support-agent/src/agent-runtime
-            - type: npm
-              directories:
-                - "/002-order-console/src/fulfillment-worker"
-                - "/002-order-console/src/orders-api"
-                - "/002-order-console/src/ui"
-            - type: docker
-              directories:
-                - "/001-customer-support-agent/src/agent-runtime"
-                - "/001-customer-support-agent/src/web"
-                - "/002-order-console/src/fulfillment-worker"
-                - "/002-order-console/src/orders-api"
-                - "/002-order-console/src/ui"
-            - type: terraform
-              directories:
-                - "/002-order-console/radius/recipes/azure/pubsub"
-                - "/002-order-console/radius/recipes/azure/statestore"
-                - "/002-order-console/radius/recipes/kubernetes/pubsub"
-                - "/002-order-console/radius/recipes/kubernetes/statestore"
-
-  - repos: |
-      radius-project/website
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gomod
-            - type: npm
-
-  - repos: |
-      radius-project/wellknown
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: devcontainers
-            - type: opentofu
-              directories: ["/**/*"]
-
-  - repos: |
-      radius-project/dashboard
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: npm
-            - type: devcontainers
-
-  - repos: |
-      radius-project/resource-types-contrib
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gomod
-            - type: devcontainers
-
-  - repos: |
-      radius-project/blog
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gomod
-            - type: npm
-
-  - repos: |
-      radius-project/bicep-types-aws
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gitsubmodule
-            - type: devcontainers
-            - type: gomod
-              directory: /src/aws-type-downloader
-            - type: npm
-              directory: /src/aws-type-generator
-
+  # Existing legacy scope, outside the sync cohort.
   - repos: |
       radius-project/radius
     files:
@@ -531,63 +501,3 @@ group:
                 - "/"
                 - "/**/*"
             - type: devcontainers
-
-  - repos: |
-      radius-project/docs
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: devcontainers
-            - type: gomod
-            - type: npm
-            - type: pip
-              directory: /.github/scripts
-
-  - repos: |
-      radius-project/samples
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gomod
-              directory: /samples/aws-sqs
-            - type: devcontainers
-            - type: gitsubmodule
-            - type: npm
-              directories:
-                - "/playwright"
-                - "/samples/dapr/nodeapp"
-                - "/samples/demo"
-                - "/samples/demo/client"
-              ignore:
-                - dependency-name: "*"
-                  update-types:
-                    - "version-update:semver-minor"
-                    - "version-update:semver-major"
-            - type: nuget
-              directories:
-                - "/samples/aws"
-                - "/samples/dapr/ui"
-            - type: pip
-              directory: /samples/volumes/src
-
-  - repos: |
-      radius-project/deployment-engine
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-              directories: ["/", "/.github/actions/*"]
-            - type: devcontainers
-            - type: dotnet-sdk
-            - type: nuget
-              ignore:
-                - dependency-name: "KubernetesClient"
-                  versions: [">=19.0.0"]

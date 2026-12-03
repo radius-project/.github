@@ -2,8 +2,9 @@
   Universal Dependabot configuration template.
 
   Synced from radius-project/.github via raven-actions/repo-files-sync.
-  Per repository, declare only the package ecosystems that apply in .github/sync.yml
-  using the per-file `template:` block. Example:
+  Declare the cohort's ecosystems in .github/sync.yml under
+  `template.repo_ecosystems`, keyed by repository name. Every cohort repository
+  must have an entry. Explicit legacy mappings may still use `ecosystems`:
 
     - source: sync-templates/.github/dependabot.yml.njk
       dest: .github/dependabot.yml
@@ -76,6 +77,7 @@ version: 2
   "terraform": "terraform-deps",
   "opentofu": "opentofu-deps"
 } %}
+{% set ecosystems = repo_ecosystems[repo.name] if repo_ecosystems else ecosystems %}
 updates:
 {% for eco in ecosystems %}
 {% if not loop.first %}
