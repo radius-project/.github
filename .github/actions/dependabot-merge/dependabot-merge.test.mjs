@@ -313,7 +313,11 @@ test("requested changes and open conversations block the merge", () => {
     reviewProblems({ reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } } })[0],
     /unresolved/u
   );
-  assert.match(reviewProblems({ reviewThreads: { nodes: [], pageInfo: { hasNextPage: true } } })[0], /unresolved/u);
+  assert.match(reviewProblems({ reviewThreads: { nodes: [], pageInfo: { hasNextPage: true } } })[0], /could be checked/u);
+  assert.match(
+    reviewProblems({ reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: true } } })[0],
+    /unresolved/u
+  );
 });
 
 test("review lookup retains active change requests and paginates all reviewers", async () => {
@@ -440,6 +444,24 @@ test("mark states only a reason that the policy gave and sanitizes it", async ()
   const github = fakeGitHub();
   await mark(github, { eligible: "false", reason: "major update @alice [x](y) <b>\nnext</b>" });
   assert.deepEqual(sentences(github), ["Not eligible for automatic merge: major update alice [x]y bnext/b."]);
+});
+
+test("mark never copies a link into a notice", () => {
+  for (const reason of [
+    "see https://example.com/a?b=c now",
+    "see http://example.com now",
+    "see www.example.com now",
+    "see ftp://example.com/x now"
+  ]) {
+    const [, text] = buildNotice(NOT_ELIGIBLE, reason).split("\n");
+    assert.equal(text, `${NOT_ELIGIBLE}: see now.`, reason);
+  }
+});
+
+test("mark removes an older explanation when the policy gave no decision for the new head", async () => {
+  const github = fakeGitHub({ comments: [appComment(1, OLD_SHA), noticeComment(2, "major update")] });
+  await mark(github, { eligible: "false", reason: "" });
+  assert.deepEqual(github.state.comments, []);
 });
 
 test("mark ignores comments that are not its own notice and writes nothing in a dry run", async () => {
@@ -693,6 +715,44 @@ test("merge reports a merge that happened even if its note cannot be removed", a
   assert.deepEqual(result.merged, ["o/r#7"]);
   assert.match(result.results[0].detail, /could not be removed: comment is locked/u);
   assert.deepEqual(core.calls.failed, []);
+});
+
+test("merge uses the blocking rule that a ruleset refusal puts after its header", async () => {
+  const github = fakeGitHub({
+    comments: [appComment(1, SHA)],
+    mergeStatus: 405,
+    mergeMessage: 'Repository rule violations found\n\n- Required status check "build" is expected. See https://example.com.\n'
+  });
+  await merge(github);
+  assert.deepEqual(sentences(github), [
+    "Automatic merge is on hold: GitHub refused the merge and said Required status check build is expected."
+  ]);
+
+  const headerOnly = fakeGitHub({
+    comments: [appComment(1, SHA)],
+    mergeStatus: 405,
+    mergeMessage: "Repository rule violations found"
+  });
+  await merge(headerOnly);
+  assert.deepEqual(sentences(headerOnly), ["Automatic merge is on hold: GitHub has not allowed the merge yet."]);
+});
+
+test("merge drops a hold note that has no current record next to it, and keeps the manager's note", async () => {
+  const hold = { ...noticeComment(2, ""), body: buildNotice(ON_HOLD, "the pull request is a draft") };
+  const cases = {
+    "no record": [hold, noticeComment(3, "major update")],
+    "an older record": [appComment(1, OLD_SHA), hold, noticeComment(3, "major update")]
+  };
+  for (const [name, comments] of Object.entries(cases)) {
+    const github = fakeGitHub({ comments });
+    await merge(github);
+    assert.deepEqual(sentences(github), ["Not eligible for automatic merge: major update."], name);
+    assert.deepEqual(github.state.merges, [], name);
+  }
+
+  const dry = fakeGitHub({ comments: [hold] });
+  await merge(dry, { dryRun: "true" });
+  assert.deepEqual(dry.state.writes, []);
 });
 
 test("merge retries later when GitHub says checks are pending, failing or the branch is behind", async () => {

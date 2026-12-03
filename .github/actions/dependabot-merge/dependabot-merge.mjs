@@ -110,9 +110,13 @@ export function buildMarker(sha, reason, identity, markerKey) {
 
 // One sentence that explains a decision to people. The reason comes from policy
 // input and API data, so keep it to plain text: no markup, links or mentions.
+// Plain text only: no markup, mentions or links. GitHub turns `scheme://` and
+// `www.` text into links, so those tokens are dropped before the allowlist.
 const plainText = (value) =>
   String(value ?? "")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*|\bwww\.\S*/giu, "")
     .replace(/[^\w .:/[\]-]/gu, "")
+    .replace(/ {2,}/gu, " ")
     .slice(0, 200)
     .trim()
     .replace(/\.+$/u, "");
@@ -123,10 +127,16 @@ export function buildNotice(lead, reason) {
 
 // Why GitHub refused the merge, in its own words when the response has a usable
 // message. `error.message` can carry an error list and a documentation link, so
-// the response body is read instead. Without a message, nothing more is claimed.
+// the response body is read instead. A ruleset refusal puts the blocking rule on
+// the line after a generic header, so that line is used when it exists. Without
+// a message, nothing more is claimed.
 function refusalReason(error) {
-  const first = String(error.response?.data?.message ?? "").split(/\n|\.\s/u)[0];
-  const said = plainText(first);
+  const lines = String(error.response?.data?.message ?? "")
+    .split(/\n+/u)
+    .map((line) => line.replace(/^[\s\-*]+/u, "").trim())
+    .filter(Boolean);
+  const line = /^repository rule violations found/iu.test(lines[0] ?? "") ? lines[1] : lines[0];
+  const said = plainText(String(line ?? "").split(/\.\s/u)[0]);
   return said ? `GitHub refused the merge and said ${said}` : "GitHub has not allowed the merge yet";
 }
 
@@ -192,8 +202,11 @@ export function reviewProblems(pullRequest) {
     }
   }
   const threads = pullRequest?.reviewThreads;
-  if (threads?.nodes?.some((t) => !t.isResolved) || threads?.pageInfo?.hasNextPage) {
+  if (threads?.nodes?.some((t) => !t.isResolved)) {
     problems.push("review conversations are unresolved");
+  } else if (threads?.pageInfo?.hasNextPage) {
+    // Still blocks the merge, but says only what is known.
+    problems.push("not all review conversations could be checked");
   }
   return problems;
 }
@@ -354,10 +367,13 @@ export async function markEligibility({ github, context, core }, options) {
     if (!dryRun) {
       await deleteComments(github, { owner, repo }, markers);
       // Without a reason the policy did not decide (for example its step failed),
-      // so there is nothing true to explain.
+      // so there is nothing true to say about this head. An older explanation
+      // would be stale, so it is removed.
       const reason = eligible ? problems[0] : options.reason;
       if (reason) {
         await recordNotice(github, { owner, repo, pr }, notices, buildNotice(NOT_ELIGIBLE, reason));
+      } else {
+        await deleteComments(github, { owner, repo }, notices);
       }
     }
     return { outcome: "cleared", problems };
@@ -459,11 +475,21 @@ async function mergeOne(
     markerKey
   });
   const marker = markers.at(-1);
-  if (!marker) {
-    return { outcome: "skipped", detail: "no merge eligibility recorded" };
-  }
-  if (marker.sha !== summary.head.sha) {
-    return { outcome: "skipped", detail: "eligibility was recorded for an older commit" };
+  if (!marker || marker.sha !== summary.head.sha) {
+    // A hold note only makes sense next to a current record. If the manager
+    // removed the record meanwhile, the manager's own explanation stands and a
+    // hold note written from an older snapshot is dropped.
+    if (!dryRun) {
+      await deleteComments(
+        github,
+        { owner, repo },
+        notices.filter((n) => n.body.split("\n")[1]?.startsWith(`${ON_HOLD}:`))
+      );
+    }
+    return {
+      outcome: "skipped",
+      detail: marker ? "eligibility was recorded for an older commit" : "no merge eligibility recorded"
+    };
   }
 
   // The list response omits the commit count, so read the full pull request.
