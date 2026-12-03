@@ -275,6 +275,38 @@ group:
       - source: workflow-templates/spellcheck.yml
         dest: .github/workflows/spellcheck.yaml
 
+  # Existing PR-only stale policy, preserving the workflow path and edge targets.
+  - repos: |
+      radius-project/docs@edge
+      radius-project/samples@edge
+    files:
+      - source: workflow-templates/close-stale-prs.yml
+        dest: .github/workflows/close-stale-prs.yml
+
+  # Opt-in title validation, not a new organization-wide required gate.
+  # Keep the direct job so wellknown retains the exact "Check PR title" context.
+  - repos: |
+      radius-project/wellknown
+    files:
+      - source: workflow-templates/pr-title.yml
+        dest: .github/workflows/pr-title.yml
+
+      # Cut over atomically with removal of wellknown's embedded manager.
+      # Do not merge a sync-only addition while that job still exists.
+      - source: workflow-templates/dependabot-manager.yml
+        dest: .github/workflows/dependabot-manager.yml
+
+      # Only behaviorally equivalent configs. Keep wellknown's custom
+      # markdownlint-cli2 exclusions, Prettier options and cspell config local.
+      - source: sync-templates/.github/linters/.markdownlint.yml
+        dest: .github/linters/.markdownlint.yml
+
+      - source: sync-templates/.github/linters/.shellcheckrc
+        dest: .github/linters/.shellcheckrc
+
+      - source: sync-templates/.github/linters/.yamllint.yml
+        dest: .github/linters/.yamllint.yml
+
   # ----------------------------------------------------------------------------
   # Dependabot - generated per-repo from one universal template. Declare only the
   # package ecosystems each repo uses. For single-path configs, omit `directory` to
@@ -305,13 +337,44 @@ group:
   # github-actions only
   - repos: |
       radius-project/community
+      radius-project/on-call
       radius-project/recipes
+      radius-project/roadmap
     files:
       - source: sync-templates/.github/dependabot.yml.njk
         dest: .github/dependabot.yml
         template:
           ecosystems:
             - type: github-actions
+
+  - repos: |
+      radius-project/lab
+    files:
+      - source: sync-templates/.github/dependabot.yml.njk
+        dest: .github/dependabot.yml
+        template:
+          ecosystems:
+            - type: github-actions
+            - type: pip
+              directory: /001-customer-support-agent/src/agent-runtime
+            - type: npm
+              directories:
+                - "/002-order-console/src/fulfillment-worker"
+                - "/002-order-console/src/orders-api"
+                - "/002-order-console/src/ui"
+            - type: docker
+              directories:
+                - "/001-customer-support-agent/src/agent-runtime"
+                - "/001-customer-support-agent/src/web"
+                - "/002-order-console/src/fulfillment-worker"
+                - "/002-order-console/src/orders-api"
+                - "/002-order-console/src/ui"
+            - type: terraform
+              directories:
+                - "/002-order-console/radius/recipes/azure/pubsub"
+                - "/002-order-console/radius/recipes/azure/statestore"
+                - "/002-order-console/radius/recipes/kubernetes/pubsub"
+                - "/002-order-console/radius/recipes/kubernetes/statestore"
 
   - repos: |
       radius-project/website

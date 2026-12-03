@@ -11,6 +11,7 @@ On branches with a required merge queue, the App waits for code-owner approval a
 - [Guards](#guards)
 - [Prerequisites](#prerequisites)
 - [Radius configuration](#radius-configuration)
+- [Wellknown cutover](#wellknown-cutover)
 - [Testing](#testing)
 - [Limitations](#limitations)
 
@@ -68,7 +69,9 @@ Merge on a schedule. Scheduled runs cannot read Dependabot secrets, so mint the 
     app-slug: ${{ steps.app-token.outputs.app-slug }}
     marker-key: ${{ secrets.DEPENDABOT_MANAGER_BOT_PRIVATE_KEY }}
     repositories: ${{ vars.DEPENDABOT_MERGE_REPOSITORIES }}
-    queue-repositories: radius-project/radius
+    queue-repositories: |
+      radius-project/radius
+      radius-project/wellknown
     merge-method: squash
     hold-labels: |
       pr:do-not-merge
@@ -87,7 +90,7 @@ sequenceDiagram
     M->>M: Policy allows it? Guards pass?
     M->>P: Comment by the App: eligible at <head SHA>
     S->>P: Marker current? Guards pass? No holds?
-    alt Required queue and enabled for pilot
+    alt Required queue and enabled for scheduled admission
         S->>P: Required review and head checks passed? Enqueue this SHA
         Note over P: GitHub tests the merge group and lands it if green
     else No queue rule
@@ -97,7 +100,7 @@ sequenceDiagram
 
 1. **Mark.** After your policy decides that an update is allowed, `mark` checks the [guards](#guards) and writes one comment, owned by the App, whose first line is an HMAC-signed marker bound to the pull request and head SHA. A new push changes the head SHA, so the old comment no longer matches. A run for the new commit rewrites it, or removes it when the commit is not eligible.
 2. **Route by branch rules.** The scheduler reads the active rules for the enrolled repository's default branch, including organization rules. A failed lookup stops work in that repository. With no `merge_queue` rule, the merger rechecks the guards and calls the existing direct merge API, pinned to the head SHA. That API does **not** pin the base; a strict-check setting alone is not a queue-equivalent freshness guarantee.
-3. **Required queue.** In the pilot, the scheduler considers the oldest PR number first. It skips unready, conflicting or already queued PRs. It requires the GitHub review decision to be `APPROVED`, a current human approving review, and passing required checks on the marked head from their configured providers. It makes at most one `enqueuePullRequest` attempt per repository per run, with `expectedHeadOid` set to the marker SHA. GitHub enforces applicable reviews (including code owners) and checks at admission. A rejection or uncertain response never falls back to direct merge.
+3. **Required queue.** For repositories enabled for scheduled admission, the scheduler considers the oldest PR number first. It skips unready, conflicting or already queued PRs. It requires the GitHub review decision to be `APPROVED`, a current human approving review, and passing required checks on the marked head from their configured providers. It makes at most one `enqueuePullRequest` attempt per repository per run, with `expectedHeadOid` set to the marker SHA. GitHub enforces applicable reviews (including code owners) and checks at admission. A rejection or uncertain response never falls back to direct merge.
 4. **Landing and retry.** The service, not this action, tests the merge group with the latest base and preceding queue entries. Required CI providers must report on `merge_group`. A failed or missing required result prevents landing. If GitHub removes a head for `failed_checks`, the scheduler does not automatically enqueue it again; Dependabot must publish a new head, or a maintainer can retry it manually in GitHub. The scheduler does not push, rebase or rewrite a marker to keep a PR fresh.
 5. **Explain.** The App keeps at most one explanation alongside the eligibility record, for example `Not eligible for automatic merge: major update.` or `Automatic merge is on hold: the pull request has the pr:do-not-merge label.` If GitHub refuses a direct merge, the note quotes the first sentence of the blocking rule or response, without links or mentions. If GitHub gives no reason, the note says only `GitHub has not allowed the merge yet.` The App updates the note only when its reason changes. It clears an obsolete note on a new policy decision, after a successful direct merge, or when local holds and guards clear before queue admission. Queue-specific waits and refusals appear in the run summary. Without a current record, the scheduler removes stale hold notes but never adds a new one. Dry runs write nothing.
 
@@ -127,7 +130,7 @@ The merger also requires that:
 
 1. **Org ruleset.** One organization ruleset that contains only the pull request review rule, with the App as a bypass actor in `pull_request` mode, targeting the default branch of the repositories that take part.
 2. **No repository-level review rule.** A repository whose own ruleset still has a pull request rule keeps blocking the App, because that rule has no bypass for it. Remove the rule there. Keep the required checks, signatures and the other rules in the repository ruleset.
-3. **App.** Installed on the repositories, with `contents: write`, `pull-requests: write`, `checks: read`, `statuses: read`, `issues: write` and `workflows: write`. The read permissions let the scheduler verify required checks; the last permission is needed to merge updates that change workflow files.
+3. **App (both paths).** Installed on the repositories, with `metadata: read`, `contents: write`, `pull-requests: write`, `checks: read`, `statuses: read`, `issues: write`, `workflows: write` and `vulnerability-alerts: read` (Dependabot alerts). The scheduler requests metadata, contents, pull requests, checks, statuses and workflows permissions. The per-PR manager requests contents, pull requests, issues and vulnerability alerts for metadata lookup, approval and security labels. Metadata access is included automatically in installation tokens. Do not remove the read permissions needed to verify required checks or the workflows permission needed for workflow updates.
 4. **Credentials for `merge`.** Scheduled workflows cannot read Dependabot secrets, so store the App credentials as **Actions** secrets, limited to the repository that runs the merger. The private key can mint tokens for every repository the App is installed on.
 
 ## Radius configuration
@@ -135,7 +138,7 @@ The merger also requires that:
 | Setting | Where | Value |
 | ------- | ----- | ----- |
 | Repositories | Organization Actions variable `DEPENDABOT_MERGE_REPOSITORIES` | Comma or newline separated `owner/repo` names. Visible to `.github` and every listed repository. An empty value disables the scheduler and marker, not the existing per-PR manager. |
-| Scheduled queue admission | `queue-repositories` in [`dependabot-merger.yml`](../../workflows/dependabot-merger.yml) | `radius-project/radius` only. Queue detection applies to **all** enrolled repositories. Other queue repositories get no direct merge or automatic queue admission from these workflows. |
+| Scheduled queue admission | `queue-repositories` in [`dependabot-merger.yml`](../../workflows/dependabot-merger.yml) | `radius-project/radius` and `radius-project/wellknown`. Queue detection applies to **all** enrolled repositories. Other queue repositories get no direct merge or automatic queue admission from these workflows. |
 | Credentials | Organization Actions secrets `DEPENDABOT_MANAGER_BOT_CLIENT_ID`, `DEPENDABOT_MANAGER_BOT_PRIVATE_KEY` | Visible to `.github`. |
 | Hold labels, merge method | [`dependabot-merger.yml`](../../workflows/dependabot-merger.yml) | Uses `pr:do-not-merge` and `pr:needs-author-response` for every repository; merges with `squash`. |
 
@@ -144,6 +147,20 @@ The merger does not resolve repository-specific `PR_STATUS_LABELS` overrides. To
 To enroll a repository, make sure it meets the [prerequisites](#prerequisites) and add it to the variable. Existing open PRs need a fresh Dependabot `synchronize` run to receive an eligibility marker; comment `@dependabot rebase` on each eligible PR after enrollment. After upgrading from unsigned markers, also trigger a fresh manager run for each existing eligible PR; old markers are intentionally rejected. To stop merging in a repository, remove it. Open pull requests then wait for a human review again.
 
 The **Dependabot Manager** records eligibility and explains ineligibility only in enrolled repositories. It does not arm per-PR auto-merge in enrolled queue repositories; unenrolled repositories keep their existing manager behavior. Before rollout, inspect PRs that already have auto-merge enabled or have already entered the queue. Deploying a new workflow does not cancel those requests.
+
+## Wellknown cutover
+
+`wellknown` uses the common policy without an override: eligible non-major updates, including security updates, are approved when there are no maintainer changes and marked only when the Dependabot-only provenance guards also pass. A grouped major or a maintainer-modified update still needs manual handling. Queue admission still requires a genuine current human/code-owner approval; the App's approval cannot replace it.
+
+The retained lint auto-fix can add App-authored commits and latest pushes to Dependabot branches, notably for OpenTofu README regeneration. Even when `fetch-metadata` reports `maintainer-changes: false`, those heads fail the common commit-author/latest-push guards: the manager cannot mark them eligible, and the scheduler independently rejects them. These lint-bot-modified PRs require manual queue admission and merge under the existing review and check requirements. This cutover deliberately preserves both lint auto-fix and the provenance guards; it does not restore per-PR auto-merge or add an App-author exception.
+
+Before the consumer cutover, confirm the App installation covers `wellknown` with the [permissions above](#prerequisites). The existing organization variable must include `radius-project/wellknown` and be visible to both `.github` and `wellknown`. `DEPENDABOT_MANAGER_BOT_CLIENT_ID` and `DEPENDABOT_MANAGER_BOT_PRIVATE_KEY` must be available as **Actions secrets to `.github`** for the scheduler and as **Dependabot secrets to `wellknown`** for the PR workflow. Both sides must use the same App and private key, because the scheduler authenticates the manager's head-bound HMAC marker. The `security` label must exist for the manager's security-label step.
+
+Keep the native queue, squash merging, review rules and required `Check Lint`, `Check Terraform` and `Check PR title` contexts unchanged. All three contexts must report from the configured GitHub Actions provider on both PR heads and `merge_group`. A missing marker, stale head, missing approval, failing/mismatched check, hold label, unresolved review or inaccessible queue/rule state must block admission. A head removed for failed merge-group checks needs a new Dependabot head before automatic retry.
+
+1. Merge the central scheduler routing and sync enrollment first. Routing alone cannot admit a PR without a valid App-authored eligibility marker.
+2. In one consumer change, add the exact published [`workflow-templates/dependabot-manager.yml`](../../../workflow-templates/dependabot-manager.yml) at `.github/workflows/dependabot-manager.yml` and remove the embedded manager from `.github/workflows/pr.yml`. Preserve the separate lint auto-fix. Do not merge a generated sync-only manager-addition PR while the embedded manager exists; reconcile that sync PR after the atomic replacement.
+3. Review any existing auto-merge requests or queue entries separately; the cutover does not cancel them. Existing eligible PRs need a fresh Dependabot-triggered `synchronize` event to receive a marker for their current head. A run whose `github.actor` is not `dependabot[bot]` cannot mark eligibility. Let the existing schedule process eligible marked PRs after the cutover; no settings change or manual dispatch is part of this migration.
 
 ## Testing
 

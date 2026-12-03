@@ -1,0 +1,9 @@
+{
+  "name": "PR Title",
+  "description": "Validate Conventional Commit pull request titles with the stable Check PR title check and merge queue support.",
+  "iconName": "octicon git-pull-request",
+  "categories": [
+    "Automation"
+  ],
+  "filePatterns": []
+}

@@ -3,6 +3,14 @@
 - [Creating workflow templates for your organization](https://docs.github.com/en/actions/how-tos/reuse-automations/create-workflow-templates)
 - [Metadata file requirements](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#metadata-file-requirements)
 
+## PR titles
+
+[`pr-title.yml`](./pr-title.yml) validates Conventional Commit PR titles, including title edits, and preserves the existing `Check PR title` required check and merge-queue behavior. It is intentionally a direct-job template rather than a reusable-workflow caller to keep that check name unchanged. Only `wellknown` is enrolled in sync; using the template elsewhere is opt-in. See [Conventional PR Titles](../eng/SYNC.md#conventional-pr-titles).
+
+## Stale pull requests
+
+[`close-stale-prs.yml`](./close-stale-prs.yml) calls the shared PR-only stale policy daily at 18:00 UTC: mark after 90 inactive days and close after another 7 days. Issues are excluded. It replaces the existing same-path workflows in `docs@edge` and `samples@edge`. See [Stale Pull Requests](../eng/SYNC.md#stale-pull-requests).
+
 ## PR status labels
 
 [`pr-status-labels.yml`](./pr-status-labels.yml), [`pr-review-signal.yml`](./pr-review-signal.yml), and [`labels.yml`](./labels.yml) work together to apply pull request lifecycle labels and keep their definitions in sync. `labels.yml` applies the repository's `.github/labels.yml`, which is managed centrally in [`sync-templates/.github/labels.yml.njk`](../sync-templates/.github/labels.yml.njk) and the `repo_labels` variable in [`.github/sync.yml`](../.github/sync.yml); don't edit the synced file in the target repository. See the [PR Status Labels documentation](../.github/actions/pr-status-labels/README.md) for the handoff rules, configuration, opt-in steps, hold check, label catalog, limitations, and trust model.

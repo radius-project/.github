@@ -16,16 +16,20 @@ This document describes the centralized file synchronization used across the `ra
 - [Configuration Files](#configuration-files)
   - [`.github/sync.yml` - Sync Configuration](#githubsyncyml---sync-configuration)
 - [Sync Templates](#sync-templates)
+  - [Dependency Configuration](#dependency-configuration)
+  - [Repository-Specific Lint Configuration](#repository-specific-lint-configuration)
 - [Workflow Templates](#workflow-templates)
   - [1. GitHub Workflow Templates (UI)](#1-github-workflow-templates-ui)
   - [2. Synced Workflows](#2-synced-workflows)
   - [Example Templates](#example-templates)
+  - [Conventional PR Titles](#conventional-pr-titles)
 - [Reusable Workflows](#reusable-workflows)
   - [Naming Convention: `__` Prefix](#naming-convention-__-prefix)
   - [Examples](#examples)
   - [Workflow Relationship Diagram](#workflow-relationship-diagram)
   - [Usage Pattern](#usage-pattern)
   - [PR Author Assignment (Radius PoC)](#pr-author-assignment-radius-poc)
+  - [Stale Pull Requests](#stale-pull-requests)
   - [PR Status Labels](#pr-status-labels)
   - [Labels](#labels)
   - [Release Backports](#release-backports)
@@ -207,6 +211,16 @@ The `sync-templates/` directory contains files that are synchronized **as-is** t
 
 Files placed in this directory are copied directly to the destination path specified in the sync configuration, without any transformation or templating.
 
+### Dependency Configuration
+
+Dependabot configuration is rendered from [`sync-templates/.github/dependabot.yml.njk`](../sync-templates/.github/dependabot.yml.njk). Declare applicable ecosystems and manifest directories in [`.github/sync.yml`](../.github/sync.yml), not in downstream copies. The template supplies the existing weekly schedule, cooldown, labels, grouping and commit prefixes.
+
+`roadmap` and `on-call` use the Actions-only configuration. `lab` additionally covers its nested Python requirements, three npm packages, five Dockerfiles and four Terraform recipe directories. These enrollments only add `.github/dependabot.yml`; they do not enroll repositories in new approval or auto-merge workflows. `on-call` keeps its custom digest workflow, and `internal-issues` remains outside central sync enrollment.
+
+### Repository-Specific Lint Configuration
+
+`wellknown` syncs only the behaviorally equivalent `.markdownlint.yml`, `.shellcheckrc` and `.yamllint.yml` from the generic lint configuration. Its `.markdownlint-cli2.yaml` exclusions, `.prettierrc.yml` formatting options and `.cspell.yml` patterns and exclusions remain local because replacing them would change lint behavior. The `Check Lint` and `Check Terraform` jobs, unique lint auto-fix and fork-skipping author assignment remain repository-owned. Its dependency-review job retains local event and approval gating while calling the central [`__dependency-review.yml`](../.github/workflows/__dependency-review.yml) implementation. Its embedded Dependabot manager is replaced atomically by the standard caller as described under [Dependabot Auto-Merge](#dependabot-auto-merge).
+
 ---
 
 ## Workflow Templates
@@ -243,6 +257,14 @@ The same workflow files are synced to repositories via the sync, ensuring all re
 | `dependency-review.yml` | Scans PR dependencies for vulnerabilities |
 | `lint.yml`              | Runs linting checks on code changes       |
 | `ci.yml`                | Continuous integration workflow           |
+
+### Conventional PR Titles
+
+[`pr-title.yml`](../workflow-templates/pr-title.yml) owns the generic Conventional Commit title check. Only `wellknown`, the existing adopter, is enrolled, at `.github/workflows/pr-title.yml`; this does not add a mandatory gate to other repositories or change rulesets.
+
+Unlike the usual thin callers, this template keeps a direct job named **`Check PR title`**. Wrapping it in a reusable workflow would change that required check context. It preserves validation on `opened`, `reopened`, `synchronize` and `edited`, the pinned semantic-title action and WIP handling. On `merge_group`, the job still runs but skips PR title validation, preserving the existing successful merge-queue check. It never checks out or executes PR code.
+
+Merge the central change first, then review the normal Sync PR in `wellknown`; do not create a second title workflow or edit the downstream copy. The template's UI metadata makes it available for deliberate adoption elsewhere without automatically enrolling those repositories.
 
 ---
 
@@ -316,6 +338,12 @@ The dedicated PR-author group in `.github/sync.yml` initially enrolls **only `ra
 
 To expand the rollout later, add approved repository names to the dedicated PR-author group rather than adding this mapping to the all-repository group. The caller follows the existing organization convention of referencing `__pr-author.yml@main`, so shared logic updates reach enrolled repositories without copying the implementation.
 
+### Stale Pull Requests
+
+[`__close-stale-prs.yml`](../.github/workflows/__close-stale-prs.yml) owns the existing PR-only stale policy shared by `docs` and `samples`. The [`close-stale-prs.yml` caller](../workflow-templates/close-stale-prs.yml) syncs to their existing `.github/workflows/close-stale-prs.yml` paths on **`edge`**, avoiding a second scheduled workflow.
+
+The schedule remains daily at 18:00 UTC. The pinned action, Ubuntu runner, five-minute timeout, stale message and label are unchanged: mark PRs after 90 inactive days, close them after another 7 days, and never mark or close issues. Only `pull-requests: write` is granted. Merge the reusable implementation into central `main` before merging the downstream Sync PRs; no manual dispatch or settings change is needed.
+
 ### PR Status Labels
 
 PR lifecycle labeling is maintained in [the PR Status Labels action](../.github/actions/pr-status-labels/README.md) and [its reusable workflow](../.github/workflows/__pr-status-labels.yml), which loads the action from the same commit with the `$/` self-repository syntax. Three thin caller templates are synced together: [`pr-status-labels.yml`](../workflow-templates/pr-status-labels.yml), the read-only [`pr-review-signal.yml`](../workflow-templates/pr-review-signal.yml) relay, and [`labels.yml`](../workflow-templates/labels.yml), which applies the repository's centrally managed `.github/labels.yml` (see [Labels](#labels)).
@@ -365,9 +393,11 @@ Run `node --test .github/actions/*/*.test.mjs` in this repository with Node.js, 
 
 [`__dependabot-manager.yml`](../.github/workflows/__dependabot-manager.yml) approves allowed Dependabot updates in repositories that sync the [`dependabot-manager.yml` caller](../workflow-templates/dependabot-manager.yml). The App's approval cannot satisfy a code-owner requirement.
 
-The manager records which Dependabot head is eligible. The scheduled [`dependabot-merger.yml`](../.github/workflows/dependabot-merger.yml), which is not synced, checks the active rules of each enrolled default branch. With no queue rule it keeps the direct, head-pinned review-bypass merge. On a required queue it never merges directly or updates the PR branch. Scheduled queue admission is enabled only for `radius-project/radius`: after genuine required approval and passing head checks, the merger submits at most one eligible head per run. GitHub's required merge-group checks gate the eventual merge. Other enrolled queue repositories wait for maintainers; per-PR auto-merge is not armed there or in the pilot.
+The manager records which Dependabot head is eligible. The scheduled [`dependabot-merger.yml`](../.github/workflows/dependabot-merger.yml), which is not synced, checks the active rules of each enrolled default branch. With no queue rule it keeps the direct, head-pinned review-bypass merge. On a required queue it never merges directly or updates the PR branch. Scheduled queue admission is enabled for `radius-project/radius` and `radius-project/wellknown`: after genuine required approval and passing head checks, the merger submits at most one eligible head per repository per run. GitHub's required merge-group checks gate the eventual merge. Other enrolled queue repositories wait for maintainers; per-PR auto-merge is not armed in enrolled queue repositories.
 
 The repositories are listed in the organization Actions variable `DEPENDABOT_MERGE_REPOSITORIES`, which both workflows read. While it is empty, the scheduler and marker step are skipped; unenrolled repositories keep their existing per-PR manager behavior. Enrolling a repository needs no caller change. See [Radius configuration](../.github/actions/dependabot-merge/README.md#radius-configuration).
+
+`wellknown` adopts the unchanged common policy, including eligible security updates: no maintainer changes and no major update (including a grouped major). There is no repository-specific policy input or security-update exception. The standard caller syncs to `.github/workflows/dependabot-manager.yml`. Merge central queue routing first; then add that exact caller and remove the embedded manager from `wellknown`'s `pr.yml` in one consumer change, retaining its lint auto-fix. **Do not merge a generated sync-only manager-addition PR before removing the embedded job**, or both managers will run. The App/secret requirements and existing-PR precautions are documented in [Wellknown cutover](../.github/actions/dependabot-merge/README.md#wellknown-cutover).
 
 ### Lockfile Registry Policy
 
