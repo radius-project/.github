@@ -108,6 +108,7 @@ jobs:
           mode: route
           github-token: ${{ steps.github-app-token.outputs.token }}
           repositories: ${{ vars.DEPENDABOT_MERGE_REPOSITORIES }}
+        continue-on-error: true
 
       - name: 🤝 Enable auto-merge
         if: >-

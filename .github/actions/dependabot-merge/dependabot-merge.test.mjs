@@ -44,12 +44,18 @@ const CI = {
   __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS",
   isRequired: true, checkSuite: { app: { databaseId: 42 } }
 };
-const HUMAN_REVIEW = { state: "APPROVED", author: { login: "reviewer", __typename: "User" } };
+const HUMAN_REVIEW = {
+  state: "APPROVED",
+  author: { login: "reviewer", __typename: "User" },
+  authorCanPushToRepository: true,
+  commit: { oid: SHA }
+};
 
 function pull(overrides = {}) {
   return {
     number: 7,
     draft: false,
+    mergeable: "MERGEABLE",
     labels: [],
     commits: 1,
     user: { login: "dependabot[bot]", type: "Bot" },
@@ -69,10 +75,17 @@ function botCommit(overrides = {}) {
   };
 }
 
-function appComment(id, sha, login = `${APP}[bot]`, type = "Bot") {
+function appComment(
+  id,
+  sha,
+  login = `${APP}[bot]`,
+  type = "Bot",
+  updatedAt = "2026-01-01T00:00:00Z"
+) {
   return {
     id,
     user: { login, type },
+    updated_at: updatedAt,
     body: buildMarker(sha, "eligible", IDENTITY, MARKER_KEY)
   };
 }
@@ -100,8 +113,13 @@ function fakeGitHub({
   checkSha = SHA,
   checkPage,
   enqueueError,
-  enqueuePayload = { mergeQueueEntry: { id: "entry" } }
+  enqueuePayload = { mergeQueueEntry: { id: "entry" } },
+  mergeQueueEnabled,
+  queueConfigError,
+  timelineRemoval,
+  statusApps = { "test-app": 42 }
 } = {}) {
+  const queueEnabled = mergeQueueEnabled ?? rules.some((rule) => rule.type === "merge_queue");
   const state = {
     comments: [...comments],
     merges: [],
@@ -110,11 +128,17 @@ function fakeGitHub({
     listed: [],
     activityCalls: 0,
     graphqlCursors: [],
+    appLookups: [],
     nextId: 1000
   };
   const github = {
     state,
-    paginate: async (method, params) => (await method(params)).data,
+    paginate: async (method, params) => {
+      if (typeof method === "string") {
+        return rules;
+      }
+      return (await method(params)).data;
+    },
     request: async (route, params) => {
       if (route === "GET /repos/{owner}/{repo}/rules/branches/{branch}") {
         state.ruleRequests.push(params);
@@ -133,10 +157,19 @@ function fakeGitHub({
       }
       if (query.includes("query QueueAdmission")) {
         return { repository: { pullRequest: {
-          id: `PR_${number}`, headRefOid: SHA, baseRefName: "main", baseRef: { branchProtectionRule: null },
-          isInMergeQueue: false, reviewDecision: "APPROVED",
+          id: `PR_${number}`, headRefOid: SHA, baseRefName: "main", baseRefOid: OLD_SHA,
+          author: { login: "dependabot[bot]", __typename: "Bot" },
+          baseRef: { branchProtectionRule: null },
+          isInMergeQueue: false, isMergeQueueEnabled: queueEnabled, reviewDecision: "APPROVED",
+          timelineItems: { nodes: timelineRemoval ? [timelineRemoval] : [] },
           ...(typeof queuePull === "function" ? queuePull(number) : queuePull)
         } } };
+      }
+      if (query.includes("query QueueConfiguration")) {
+        if (queueConfigError) {
+          throw queueConfigError;
+        }
+        return { repository: { pullRequest: { baseRefName: "main", isMergeQueueEnabled: queueEnabled } } };
       }
       if (query.includes("statusCheckRollup")) {
         return { repository: { pullRequest: { commits: { nodes: [{ commit: {
@@ -152,6 +185,8 @@ function fakeGitHub({
       return {
         repository: {
           pullRequest: {
+            baseRefOid: OLD_SHA,
+            headRefOid: SHA,
             latestOpinionatedReviews: {
               nodes: reviews,
               pageInfo: { hasNextPage: false, endCursor: null }
@@ -162,13 +197,30 @@ function fakeGitHub({
       };
     },
     rest: {
+      apps: {
+        getBySlug: async ({ app_slug }) => {
+          state.appLookups.push(app_slug);
+          const id = statusApps[app_slug];
+          if (id == null) {
+            throw Object.assign(new Error(`App ${app_slug} not found`), { status: 404 });
+          }
+          return { data: { id } };
+        }
+      },
       repos: {
         get: async ({ repo }) => {
           if (repo === repoError) {
             throw new Error(`repository ${repo} unavailable`);
           }
           return { data: { default_branch: "main" } };
-        }
+        },
+        getContent: async () => ({
+          data: {
+            type: "file",
+            encoding: "base64",
+            content: Buffer.from("* @o/core\n").toString("base64")
+          }
+        })
       },
       pulls: {
         list: async ({ owner, repo }) => {
@@ -505,6 +557,33 @@ test("the manager reports a queue only on enrolled branches, including a rule on
   assert.equal((await route(fakeGitHub())).queueRequired, false);
 });
 
+test("effective queue detection catches classic-only queues in both routing paths", async () => {
+  const classic = fakeGitHub({ mergeQueueEnabled: true });
+  assert.equal((await route(classic)).queueRequired, true);
+
+  const scheduled = fakeGitHub({
+    rules: [QUEUE_RULES[1]],
+    pulls: [pull()],
+    comments: [appComment(1, SHA)],
+    reviews: [HUMAN_REVIEW],
+    mergeQueueEnabled: true
+  });
+  const outside = await merge(scheduled);
+  assert.match(outside.result.results[0].detail, /manual queue handoff/u);
+  assert.deepEqual(scheduled.state.writes, []);
+
+  const pilot = fakeGitHub({
+    rules: [QUEUE_RULES[1]],
+    pulls: [pull()],
+    comments: [appComment(1, SHA)],
+    reviews: [HUMAN_REVIEW],
+    mergeQueueEnabled: true
+  });
+  const admitted = await merge(pilot, { queueRepositories: "o/r" });
+  assert.equal(admitted.result.results[0].outcome, "queued", admitted.result.results[0].detail);
+  assert.deepEqual(pilot.state.writes, [{ enqueue: "PR_7", expectedHeadOid: SHA }]);
+});
+
 function twoEligible(setup = {}) {
   const comments = [7, 8].map((number) => ({
     ...appComment(number, SHA),
@@ -536,6 +615,7 @@ test("queue pilot hands one approved head to GitHub without writing the branch o
 test("queue admission waits for real review, current eligibility and provider-matched checks", async () => {
   for (const [setup, detail] of [
     [{ reviews: [{ state: "APPROVED", author: { login: `${APP}[bot]`, __typename: "Bot" } }] }, /approval/u],
+    [{ reviews: [{ ...HUMAN_REVIEW, authorCanPushToRepository: false }] }, /approval/u],
     [{ queuePull: { reviewDecision: "REVIEW_REQUIRED" } }, /approval/u],
     [{ queuePull: { reviewDecision: null } }, /approval/u],
     [{ reviews: [{ ...HUMAN_REVIEW, state: "DISMISSED" }] }, /approval/u],
@@ -555,6 +635,87 @@ test("queue admission waits for real review, current eligibility and provider-ma
     assert.match(result.results[0].detail, detail);
     assert.deepEqual(github.state.writes, []);
   }
+});
+
+test("a null aggregate review decision is inferred only from current authorized ruleset approvals", async () => {
+  const rules = [
+    ...QUEUE_RULES,
+    {
+      type: "pull_request",
+      parameters: {
+        required_approving_review_count: 1,
+        require_code_owner_review: true,
+        require_last_push_approval: false,
+        required_reviewers: []
+      }
+    }
+  ];
+  const codeOwnerReview = {
+    ...HUMAN_REVIEW,
+    onBehalfOf: {
+      totalCount: 1,
+      nodes: [{ slug: "core", organization: { login: "o" } }]
+    }
+  };
+  const github = twoEligible({
+    rules,
+    queuePull: { reviewDecision: null },
+    reviews: [codeOwnerReview]
+  });
+  const { result, core } = await merge(github, { queueRepositories: "o/r" });
+  assert.equal(result.results[0].outcome, "queued", result.results[0].detail);
+  assert.deepEqual(github.state.writes, [{ enqueue: "PR_7", expectedHeadOid: SHA }]);
+});
+
+test("pinned commit-status checks pass only when their creating App matches", async () => {
+  const status = {
+    __typename: "StatusContext",
+    context: "ci",
+    state: "SUCCESS",
+    isRequired: true,
+    creator: { __typename: "Bot", login: "test-app[bot]" }
+  };
+  const accepted = twoEligible({ checks: [status] });
+  const { result } = await merge(accepted, { queueRepositories: "o/r" });
+  assert.equal(result.results[0].outcome, "queued");
+  assert.deepEqual(accepted.state.appLookups, ["test-app"]);
+
+  const rejected = twoEligible({ checks: [status], statusApps: { "test-app": 99 } });
+  const mismatch = await merge(rejected, { queueRepositories: "o/r" });
+  assert.match(mismatch.result.results[0].detail, /required checks/u);
+  assert.deepEqual(rejected.state.writes, []);
+});
+
+test("known conflicts and failed merge-group heads do not consume queue admission", async () => {
+  const conflict = fakeGitHub({
+    rules: QUEUE_RULES,
+    pulls: [pull({ mergeable: "CONFLICTING" })],
+    comments: [appComment(1, SHA)],
+    reviews: [HUMAN_REVIEW]
+  });
+  const conflictResult = await merge(conflict, { queueRepositories: "o/r" });
+  assert.match(conflictResult.result.results[0].detail, /merge conflicts/u);
+  assert.deepEqual(conflict.state.writes, []);
+
+  const removal = { reason: "failed_checks", createdAt: "2026-02-01T00:00:00Z" };
+  const failedHead = fakeGitHub({
+    rules: QUEUE_RULES,
+    comments: [appComment(1, SHA)],
+    reviews: [HUMAN_REVIEW],
+    timelineRemoval: removal
+  });
+  const failedResult = await merge(failedHead, { queueRepositories: "o/r" });
+  assert.match(failedResult.result.results[0].detail, /new Dependabot head/u);
+  assert.deepEqual(failedHead.state.writes, []);
+
+  const newHead = fakeGitHub({
+    rules: QUEUE_RULES,
+    comments: [appComment(1, SHA, `${APP}[bot]`, "Bot", "2026-02-02T00:00:00Z")],
+    reviews: [HUMAN_REVIEW],
+    timelineRemoval: removal
+  });
+  const retryResult = await merge(newHead, { queueRepositories: "o/r" });
+  assert.equal(retryResult.result.results[0].outcome, "queued");
 });
 
 test("dry run and failure never advance to another queue mutation or fall back to merge", async () => {
@@ -612,6 +773,20 @@ test("incomplete or inaccessible rule discovery never authorizes a direct merge 
     await assert.rejects(route(github), /rules/u);
     assert.deepEqual(github.state.writes, []);
   }
+});
+
+test("inaccessible effective queue state fails closed in both routing paths", async () => {
+  const error = new Error("effective queue state unavailable");
+  await assert.rejects(route(fakeGitHub({ queueConfigError: error })), /effective queue state unavailable/u);
+
+  const github = fakeGitHub({
+    rules: [QUEUE_RULES[1]],
+    queueConfigError: error,
+    comments: [appComment(1, SHA)]
+  });
+  const { result } = await merge(github, { queueRepositories: "o/r" });
+  assert.equal(result.results[0].outcome, "error");
+  assert.deepEqual(github.state.writes, []);
 });
 
 test("merge only skips a pull request that is not ready", async () => {

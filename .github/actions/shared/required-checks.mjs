@@ -39,6 +39,10 @@ const REQUIRED_CHECKS_QUERY = `
                       context
                       state
                       isRequired(pullRequestNumber: $number)
+                      creator {
+                        __typename
+                        ... on Bot { login }
+                      }
                     }
                   }
                   pageInfo { hasNextPage endCursor }
@@ -62,7 +66,7 @@ function requiredCheck(context, appId) {
   return { context, appId: appId > 0 ? appId : null };
 }
 
-function observedRequiredCheck(node) {
+async function observedRequiredCheck(node, resolveStatusAppId) {
   if (node.__typename === "CheckRun") {
     return {
       ...requiredCheck(node.name, node.checkSuite?.app?.databaseId),
@@ -72,7 +76,7 @@ function observedRequiredCheck(node) {
   }
   if (node.__typename === "StatusContext") {
     return {
-      ...requiredCheck(node.context, null),
+      ...requiredCheck(node.context, await resolveStatusAppId(node.creator)),
       required: node.isRequired,
       passed: node.state === "SUCCESS"
     };
@@ -107,6 +111,25 @@ export async function hasPassingRequiredChecks(github, owner, repo, number, pull
   }
 
   const observed = [];
+  const statusAppIds = new Map();
+  const resolveStatusAppId = async (creator) => {
+    if (creator?.__typename !== "Bot" || !creator.login?.endsWith("[bot]")) {
+      return null;
+    }
+    const slug = creator.login.slice(0, -5);
+    if (!statusAppIds.has(slug)) {
+      try {
+        const { data: app } = await github.rest.apps.getBySlug({ app_slug: slug });
+        statusAppIds.set(slug, app.id);
+      } catch (error) {
+        if (error.status !== 404) {
+          throw error;
+        }
+        statusAppIds.set(slug, null);
+      }
+    }
+    return statusAppIds.get(slug);
+  };
   const cursors = new Set();
   let cursor = null;
   do {
@@ -127,7 +150,13 @@ export async function hasPassingRequiredChecks(github, owner, repo, number, pull
     if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== "boolean") {
       throw new Error(`Invalid status-check response for #${number}`);
     }
-    observed.push(...page.nodes.map(observedRequiredCheck).filter((check) => check.required));
+    observed.push(
+      ...(await Promise.all(
+        page.nodes
+          .filter((node) => node.isRequired)
+          .map((node) => observedRequiredCheck(node, resolveStatusAppId))
+      ))
+    );
     if (page.pageInfo.hasNextPage && (!page.pageInfo.endCursor || cursors.has(page.pageInfo.endCursor))) {
       throw new Error(`Missing or repeated status-check cursor for #${number}`);
     }
