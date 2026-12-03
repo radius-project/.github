@@ -15,6 +15,7 @@ limitations under the License.
 */
 
 import DEFAULT_LABELS from "./labels.json" with { type: "json" };
+import { hasPassingRequiredChecks, MERGE_QUEUE_HEADERS } from "../shared/required-checks.mjs";
 
 export function validateLabels(config) {
   const required = {
@@ -167,11 +168,6 @@ const SUBMITTED_REVIEW_STATES = Object.freeze([
 // threads keep a PR waiting for the author, regardless of other handoffs.
 const BLOCKING_BOT_REVIEWERS = Object.freeze(["copilot-pull-request-reviewer"]);
 
-// GitHub's merge-queue GraphQL fields require this feature header.
-const MERGE_QUEUE_HEADERS = Object.freeze({
-  "GraphQL-Features": "merge_queue"
-});
-
 const query = `
   query($owner: String!, $repo: String!, $number: Int!) {
     repository(owner: $owner, name: $repo) {
@@ -317,48 +313,6 @@ const REVIEW_THREAD_COMMENTS_QUERY = `
     }
   }
   ${REVIEW_THREAD_FRAGMENT}
-`;
-
-const REQUIRED_CHECKS_QUERY = `
-  query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
-    repository(owner: $owner, name: $repo) {
-      pullRequest(number: $number) {
-        commits(last: 1) {
-          nodes {
-            commit {
-              statusCheckRollup {
-                contexts(first: 100, after: $cursor) {
-                  nodes {
-                    __typename
-                    ... on CheckRun {
-                      name
-                      status
-                      conclusion
-                      isRequired(pullRequestNumber: $number)
-                      checkSuite {
-                        app {
-                          databaseId
-                        }
-                      }
-                    }
-                    ... on StatusContext {
-                      context
-                      state
-                      isRequired(pullRequestNumber: $number)
-                    }
-                  }
-                  pageInfo {
-                    hasNextPage
-                    endCursor
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
 `;
 
 function currentLabels(pull) {
@@ -971,136 +925,6 @@ function reviewSignal(run, pull) {
     return null;
   }
   return Number(match[1]);
-}
-
-function requiredCheck(context, appId) {
-  if (typeof context !== "string" || context.length === 0) {
-    throw new Error("A required status check has no context name");
-  }
-  if (
-    appId != null &&
-    appId !== -1 &&
-    (!Number.isSafeInteger(appId) || appId <= 0)
-  ) {
-    throw new Error(`Invalid integration ID for required check ${context}`);
-  }
-  return { context, appId: appId > 0 ? appId : null };
-}
-
-function observedRequiredCheck(node) {
-  if (node.__typename === "CheckRun") {
-    return {
-      ...requiredCheck(node.name, node.checkSuite?.app?.databaseId),
-      required: node.isRequired,
-      passed:
-        node.status === "COMPLETED" &&
-        ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(node.conclusion)
-    };
-  }
-  if (node.__typename === "StatusContext") {
-    return {
-      ...requiredCheck(node.context, null),
-      required: node.isRequired,
-      passed: node.state === "SUCCESS"
-    };
-  }
-  throw new Error(`Unsupported status-check context: ${node.__typename}`);
-}
-
-async function hasPassingRequiredChecks(github, owner, repo, number, pull) {
-  if (!pull.baseRefName || !pull.baseRef) {
-    throw new Error(`Cannot determine the base branch for #${number}`);
-  }
-
-  const rules = await github.paginate(
-    "GET /repos/{owner}/{repo}/rules/branches/{branch}",
-    { owner, repo, branch: pull.baseRefName, per_page: 100 }
-  );
-  const required = [];
-  for (const rule of rules) {
-    if (rule.type !== "required_status_checks") {
-      continue;
-    }
-    const checks = rule.parameters?.required_status_checks;
-    if (!Array.isArray(checks)) {
-      throw new Error("A required-status-check rule has no check list");
-    }
-    required.push(
-      ...checks.map((check) =>
-        requiredCheck(check.context, check.integration_id)
-      )
-    );
-  }
-
-  const protection = pull.baseRef.branchProtectionRule;
-  const classicChecks = protection?.requiredStatusChecks ?? [];
-  if (classicChecks.length > 0) {
-    required.push(
-      ...classicChecks.map((check) =>
-        requiredCheck(check.context, check.app?.databaseId)
-      )
-    );
-  } else {
-    required.push(
-      ...(protection?.requiredStatusCheckContexts ?? []).map((context) =>
-        requiredCheck(context, null)
-      )
-    );
-  }
-
-  const observed = [];
-  const cursors = new Set();
-  let cursor = null;
-  do {
-    const result = await github.graphql(REQUIRED_CHECKS_QUERY, {
-      owner,
-      repo,
-      number,
-      cursor,
-      headers: MERGE_QUEUE_HEADERS
-    });
-    const commit = result.repository?.pullRequest?.commits?.nodes?.[0]?.commit;
-    if (!commit) {
-      throw new Error(`Cannot find the head commit for #${number}`);
-    }
-    if (!commit.statusCheckRollup) {
-      return required.length === 0;
-    }
-    const page = commit.statusCheckRollup.contexts;
-    if (!page || !Array.isArray(page.nodes) || !page.pageInfo) {
-      throw new Error(`Invalid status-check response for #${number}`);
-    }
-    observed.push(
-      ...page.nodes.map(observedRequiredCheck).filter((check) => check.required)
-    );
-    if (
-      page.pageInfo.hasNextPage &&
-      (!page.pageInfo.endCursor || cursors.has(page.pageInfo.endCursor))
-    ) {
-      throw new Error(`Missing or repeated status-check cursor for #${number}`);
-    }
-    cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
-    cursors.add(cursor);
-  } while (cursor);
-
-  return (
-    observed.every((check) => check.passed) &&
-    observed.every((check) =>
-      required.some(
-        (expected) =>
-          expected.context === check.context &&
-          (expected.appId == null || expected.appId === check.appId)
-      )
-    ) &&
-    required.every((expected) =>
-      observed.some(
-        (check) =>
-          check.passed &&
-          check.context === expected.context &&
-          (expected.appId == null || expected.appId === check.appId)
-      )
-    )
-  );
 }
 
 async function syncPull(github, core, owner, repo, number, labels) {
