@@ -37,7 +37,8 @@ env:
 
 concurrency:
   group: spellcheck-${{ github.ref }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  # Never cancel a merge-group run; the queue needs its required result.
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
   spellcheck:
@@ -100,8 +101,9 @@ jobs:
             echo "There are no spelling errors in your PR."
           } >> "${GITHUB_STEP_SUMMARY}"
 
+      # Sticky comments need a pull request; other events report through the summary.
       - name: Post GitHub comment on failure
-        if: failure()
+        if: failure() && github.event_name == 'pull_request'
         uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         continue-on-error: true
         with:
@@ -114,6 +116,7 @@ jobs:
             You can add new custom words to [.cspellignore](${{ env.CSPELLIGNORE_LINK }}).
 
       - name: Clear GitHub comment on success
+        if: github.event_name == 'pull_request'
         uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         continue-on-error: true
         with:
