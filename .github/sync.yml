@@ -41,8 +41,8 @@ group:
       # wellknown: merge radius-project/wellknown#188 before the consumer sync.
       # internal-issues/on-call: do not merge the downstream sync PR until an
       # admin verifies the manager App grants and Dependabot-scope credentials.
-      # dependency-review skips with a notice where the dependency graph compare
-      # API returns HTTP 403 (deployment-engine has no GitHub Advanced Security).
+      # dependency-review skips with a notice only for a private repository's
+      # non-rate-limit HTTP 403 from the dependency graph compare API.
       # close-stale-prs closes inactive PRs only, never issues.
       - source: workflow-templates/
         dest: .github/workflows/

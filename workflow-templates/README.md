@@ -15,7 +15,7 @@ The [shared baseline](../eng/SYNC.md#baseline-files) syncs eight explicitly allo
 
 ## Dependency review
 
-[`dependency-review.yml`](./dependency-review.yml) is synced to the whole [sync cohort](../eng/SYNC.md#sync-cohort). Where the dependency graph compare API returns HTTP 403 because the repository lacks dependency review support, the shared workflow passes with a notice instead of failing. See [Prerequisites and Caveats](../eng/SYNC.md#prerequisites-and-caveats).
+[`dependency-review.yml`](./dependency-review.yml) is synced to the whole [sync cohort](../eng/SYNC.md#sync-cohort). By policy, the shared workflow skips with a visible notice only when the repository is private and the dependency graph compare API returns a non-rate-limit HTTP 403. Public-repository 403s, rate limits and other failures remain fatal. A private-repository skip does not prove that the feature is unsupported; owners should verify availability and token permissions. See [Prerequisites and Caveats](../eng/SYNC.md#prerequisites-and-caveats).
 
 ## PR status labels
 

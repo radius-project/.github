@@ -6,12 +6,16 @@ on:
   pull_request:
     paths:
       - .github/actions/**
+      - .github/workflows/__dependency-review.yml
+      - .github/workflows/tests/**
       - .github/workflows/test-actions.yml
   push:
     branches:
       - main
     paths:
       - .github/actions/**
+      - .github/workflows/__dependency-review.yml
+      - .github/workflows/tests/**
       - .github/workflows/test-actions.yml
 
 permissions: {}
@@ -30,4 +34,4 @@ jobs:
           persist-credentials: false
 
       - name: Run tests
-        run: node --test .github/actions/*/*.test.mjs
+        run: node --test .github/actions/*/*.test.mjs .github/workflows/tests/*.test.mjs
