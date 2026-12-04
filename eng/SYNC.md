@@ -359,7 +359,9 @@ All backport implementation and behavior tests live only in [the shared action d
 
 Radius calls `radius-project/.github/.github/actions/release-backport@main` directly with `operation: collect`, `channel`, and `output-file`; preparation may also pass comma-separated `explicit-prs` and its App token through `github-token`. The caller checks out trusted main history first. The action writes the same JSON record array used by the shared backport workflow. Radius's own plan validator consumes that file with `--backports-file` and still compares it with the approved plan; it does not contain a second collection implementation or download standalone helper scripts.
 
-Run `node --test .github/actions/*/*.test.mjs` in this repository with Node.js, Bash, Git, and jq to exercise the queue, collection, and cherry-pick behavior. Existing action CI runs the same command, including the relocated shell fixtures. These are action business-logic checks, not workflow-YAML or caller-render tests.
+For a generated Radius release PR, the selector uses only the marked plan's `source.productCommit` as the required release-branch base. A sibling's `radiusPin.productCommit` does not set that base. A missing, duplicate, or invalid source commit stops selection.
+
+Run `node --test .github/actions/*/*.test.mjs` in this repository with Node.js, Bash, Git, jq, and [yq v4](https://github.com/mikefarah/yq) to exercise the queue, collection, and cherry-pick behavior. Existing action CI runs the same command, including the relocated shell fixtures. These are action business-logic checks, not workflow-YAML or caller-render tests.
 
 ### Dependabot Auto-Merge
 
