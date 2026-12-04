@@ -2,19 +2,21 @@
   Universal Dependabot configuration template.
 
   Synced from radius-project/.github via raven-actions/repo-files-sync.
-  Per repository, declare only the package ecosystems that apply in .github/sync.yml
-  using the per-file `template:` block. Example:
+  Declare the cohort's ecosystems in .github/sync.yml under
+  `template.repo_ecosystems`, keyed by repository name. Every cohort repository
+  must have an entry:
 
     - source: sync-templates/.github/dependabot.yml.njk
       dest: .github/dependabot.yml
       template:
-        ecosystems:
-          - type: github-actions          # omit `directory` -> defaults to repo root "/"
-          - type: gomod
-            directory: /src               # specify only non-root single directories
-          - type: npm
-            directories: ["/", "/typespec"]   # use `directories` for multiple paths/globs
-          - type: devcontainers
+        repo_ecosystems:
+          example:
+            - type: github-actions          # omit `directory` -> defaults to repo root "/"
+            - type: gomod
+              directory: /src               # specify only non-root single directories
+            - type: npm
+              directories: ["/", "/typespec"]   # use `directories` for multiple paths/globs
+            - type: devcontainers
 
   Per-ecosystem options:
     type         (required)  Dependabot `package-ecosystem` value. Standard values:
@@ -50,6 +52,7 @@
                                      and Dependabot only checks the first directory.
 -#}
 # yaml-language-server: $schema=https://www.schemastore.org/dependabot-2.0.json
+# cspell:words dapr gomod magpiego testrp
 # ------------------------------------------------------------------------------
 # This file is synced from the radius-project/.github repository.
 # DO NOT EDIT MANUALLY - changes will be overwritten by the next sync.
@@ -76,6 +79,7 @@ version: 2
   "terraform": "terraform-deps",
   "opentofu": "opentofu-deps"
 } %}
+{% set ecosystems = repo_ecosystems[repo.name] %}
 updates:
 {% for eco in ecosystems %}
 {% if not loop.first %}

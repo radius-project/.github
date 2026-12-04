@@ -1,29 +1,70 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/raven-actions/repo-files-sync/main/sync.schema.json
 # docs: https://github.com/raven-actions/repo-files-sync?tab=readme-ov-file#advanced-sync-config
 # nunjucks template: https://mozilla.github.io/nunjucks/templating.html
+# Baseline, exceptions and rollout: eng/SYNC.md#sync-baseline
 ---
 group:
-  # source: https://github.com/orgs/radius-project/repositories?q=archived%3Afalse+sort%3Aname-asc
-  - repos: |
+  # ----------------------------------------------------------------------------
+  # Shared baseline - every repository in the sync cohort.
+  #
+  # The `all_sync_repos` anchor is the sync cohort: every non-archived
+  # radius-project repository whose `sync` custom property is `true`. The pinned
+  # repo-files-sync release only accepts explicit repository lists, so this is
+  # the single cohort list; reuse it with `repos: *all_sync_repos`. Refresh it
+  # when the property or archive state changes (see eng/SYNC.md#sync-cohort):
+  #   gh api --paginate orgs/radius-project/repos --jq '.[] | select((.archived | not) and .custom_properties.sync == "true") | .full_name' | sort
+  # List repositories without `@branch`: sync PRs then target each default
+  # branch (`edge` for docs and samples).
+  # ----------------------------------------------------------------------------
+  - repos: &all_sync_repos |
       radius-project/.github
       radius-project/ai-extensions
       radius-project/bicep-types-aws
       radius-project/blog
       radius-project/community
       radius-project/dashboard
-      radius-project/docs@edge
+      radius-project/deployment-engine
+      radius-project/docs
+      radius-project/internal-issues
       radius-project/lab
+      radius-project/on-call
       radius-project/radius
       radius-project/recipes
       radius-project/resource-types-contrib
+      radius-project/resource-types-verification
       radius-project/roadmap
-      radius-project/samples@edge
+      radius-project/samples
       radius-project/terraform-private-modules
       radius-project/website
+      radius-project/wellknown
     files:
-      - source: sync-templates/LICENSE.APACHE20
-        dest: LICENSE
+      # Only these callers: never copy template UI metadata or opt-in workflows,
+      # and never delete repository-owned workflows from the target directory.
+      # pr-title stays a direct job named "Check PR title", not a new required gate.
+      # wellknown: merge radius-project/wellknown#188 before the consumer sync.
+      # internal-issues/on-call: do not merge the downstream sync PR until an
+      # admin verifies the manager App grants and Dependabot-scope credentials.
+      # dependency-review skips with a notice only for a private repository's
+      # non-rate-limit HTTP 403 from the dependency graph compare API.
+      # close-stale-prs closes inactive PRs only, never issues.
+      - source: workflow-templates/
+        dest: .github/workflows/
+        include: |
+          pr-title.yml
+          pr-author.yml
+          dependabot-manager.yml
+          dependabot-failures.yml
+          issue-metrics.yml
+          lockfile-registry-policy.yml
+          dependency-review.yml
+          close-stale-prs.yml
+        deleteOrphaned: false
 
+      - source: sync-templates/.github/pull_request_template.md
+        dest: .github/pull_request_template.md
+
+      # One superset for every repository: language sections apply only where
+      # those files exist (for example the .NET sections in deployment-engine).
       - source: sync-templates/.gitattributes
         dest: .gitattributes
 
@@ -45,146 +86,80 @@ group:
       - source: sync-templates/.github/linters/.yamllint.yml
         dest: .github/linters/.yamllint.yml
 
-      - source: sync-templates/.github/CODEOWNERS.njk
-        dest: .github/CODEOWNERS
-        template:
-          maintainers_prefix: "@radius-project/maintainers-"
-          approvers_prefix: "@radius-project/approvers-"
-          oncall: "@radius-project/on-call"
-          # Repos that share an owning team instead of using their own repo
-          # name. blog and website are owned by the docs team, so they resolve
-          # to @radius-project/maintainers-docs and @radius-project/approvers-docs
-          # (docs itself already maps to the docs team via its repo name).
-          team_overrides:
-            blog: docs
-            website: docs
-          # Extra dependency paths where on-call can also approve changes.
-          oncall_paths:
-            bicep-types-aws:
-              - /bicep-types
+      - source: sync-templates/.github/linters/.cspell.yml
+        dest: .github/linters/.cspell.yml
 
-      - source: workflow-templates/dependency-review.yml
-        dest: .github/workflows/dependency-review.yml
+      # Preserve the existing .yaml destination instead of adding a second caller.
+      - source: workflow-templates/spellcheck.yml
+        dest: .github/workflows/spellcheck.yaml
 
-      - source: workflow-templates/dependabot-manager.yml
-        dest: .github/workflows/dependabot-manager.yml
+      # Create once; each repository owns its words after the seed is written.
+      # Merge independent word-list PRs before this central change; its merge
+      # triggers Sync. After dependent consumer cutovers, regenerate sync PRs
+      # so replace:false observes their dictionaries. Preserve real words when
+      # resolving conflicts with an already-generated empty seed.
+      - source: sync-templates/.cspellignore
+        dest: .cspellignore
+        replace: false
 
-      - source: workflow-templates/dependabot-failures.yml
-        dest: .github/workflows/dependabot-failures.yml
+      - source: sync-templates/.github/instructions/shell.instructions.md
+        dest: .github/instructions/shell.instructions.md
 
-      - source: workflow-templates/issue-metrics.yml
-        dest: .github/workflows/issue-metrics.yml
+      - source: sync-templates/.github/instructions/github-workflows.instructions.md
+        dest: .github/instructions/github-workflows.instructions.md
 
-      - source: workflow-templates/pr-author.yml
-        dest: .github/workflows/pr-author.yml
+      - source: sync-templates/.github/instructions/markdown.instructions.md
+        dest: .github/instructions/markdown.instructions.md
 
-  # deployment-engine - the generic baseline above, minus:
-  #   * .editorconfig and .gitattributes: the repo keeps its own C#-specific
-  #     files, enforced by `dotnet format --verify-no-changes`.
-  #   * dependency-review: private repo without GitHub Advanced Security.
-  - repos: |
-      radius-project/deployment-engine
+      - source: sync-templates/.github/skills/conventional-commit/SKILL.md
+        dest: .github/skills/conventional-commit/SKILL.md
+
+      - source: sync-templates/.github/skills/markdown-lint/SKILL.md
+        dest: .github/skills/markdown-lint/SKILL.md
+
+  # License and code owners for the whole cohort. Team existence does not prove
+  # repository access; administrators must verify grants before consumer merges.
+  - repos: *all_sync_repos
     files:
       - source: sync-templates/LICENSE.APACHE20
         dest: LICENSE
 
-      - source: sync-templates/.github/linters/.markdownlint.yml
-        dest: .github/linters/.markdownlint.yml
-
-      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
-        dest: .github/linters/.markdownlint-cli2.yaml
-
-      - source: sync-templates/.github/linters/.prettierrc.yml
-        dest: .github/linters/.prettierrc.yml
-
-      - source: sync-templates/.github/linters/.shellcheckrc
-        dest: .github/linters/.shellcheckrc
-
-      - source: sync-templates/.github/linters/.yamllint.yml
-        dest: .github/linters/.yamllint.yml
-
       - source: sync-templates/.github/CODEOWNERS.njk
         dest: .github/CODEOWNERS
         template:
           maintainers_prefix: "@radius-project/maintainers-"
           approvers_prefix: "@radius-project/approvers-"
           oncall: "@radius-project/on-call"
+          # CODEOWNERS strips dots before looking up keys: .github uses github.
+          # Verify radius team access on internal-issues, on-call, .github, lab
+          # and resource-types-verification, and deployment-engine team access.
+          team_overrides:
+            blog: docs
+            website: docs
+            roadmap: community
+            terraform-private-modules: radius
+            internal-issues: radius
+            on-call: radius
+            github: radius
+            lab: radius
+            resource-types-verification: radius
+          # Extra dependency paths where on-call can also approve changes.
+          oncall_paths:
+            bicep-types-aws:
+              - /bicep-types
+            wellknown:
+              - "**/.terraform.lock.hcl"
+              - /.devcontainer/devcontainer.json
+              - /.node-version
+              - /.python-version
+              - /.github/config/s
+              - /.github/linters/
+              - /.taskfiles/
+              - /Taskfile.yml
+              - /.github/labels.yml
 
-      - source: workflow-templates/dependabot-manager.yml
-        dest: .github/workflows/dependabot-manager.yml
-
-      - source: workflow-templates/dependabot-failures.yml
-        dest: .github/workflows/dependabot-failures.yml
-
-      - source: workflow-templates/issue-metrics.yml
-        dest: .github/workflows/issue-metrics.yml
-
-      - source: workflow-templates/pr-author.yml
-        dest: .github/workflows/pr-author.yml
-
-  # Lockfile registry policy - all unarchived organization repositories.
-  # Keep this list current as repositories are added or archived.
-  # source: https://github.com/orgs/radius-project/repositories?q=archived%3Afalse+sort%3Aname-asc
-  - repos: |
-      radius-project/.github
-      radius-project/ai-extensions
-      radius-project/bicep-types-aws
-      radius-project/blog
-      radius-project/community
-      radius-project/dashboard
-      radius-project/deployment-engine
-      radius-project/docs@edge
-      radius-project/lab
-      radius-project/on-call
-      radius-project/radius
-      radius-project/recipes
-      radius-project/resource-types-contrib
-      radius-project/resource-types-verification
-      radius-project/roadmap
-      radius-project/samples@edge
-      radius-project/website
-      radius-project/wellknown
-    files:
-      - source: workflow-templates/lockfile-registry-policy.yml
-        dest: .github/workflows/lockfile-registry-policy.yml
-
-  # Pull request template - synced to all non-archived public repos plus the
-  # ai-extensions repo.
-  # source: https://github.com/orgs/radius-project/repositories?q=archived%3Afalse+visibility%3Apublic+sort%3Aname-asc
-  - repos: |
-      radius-project/.github
-      radius-project/ai-extensions
-      radius-project/bicep-types-aws
-      radius-project/blog
-      radius-project/community
-      radius-project/dashboard
-      radius-project/docs@edge
-      radius-project/lab
-      radius-project/radius
-      radius-project/recipes
-      radius-project/resource-types-contrib
-      radius-project/roadmap
-      radius-project/samples@edge
-      radius-project/skills
-      radius-project/website
-    files:
-      - source: sync-templates/.github/pull_request_template.md
-        dest: .github/pull_request_template.md
-
-  - repos: |
-      radius-project/radius
-    files:
-      - source: sync-templates/.github/instructions/shell.instructions.md
-        dest: .github/instructions/shell.instructions.md
-
-  - repos: |
-      radius-project/radius
-      radius-project/ai-extensions
-    files:
-      - source: sync-templates/.github/instructions/markdown.instructions.md
-        dest: .github/instructions/markdown.instructions.md
-
-  # Backports from main into existing release/X.Y branches.
+  # Only opt-in shared workflow: backports into existing release/X.Y branches.
+  # Requires RADIUS_RELEASE_BOT_* secrets. CodeQL remains repository-specific.
   - repos: |
       radius-project/radius
       radius-project/bicep-types-aws
@@ -196,21 +171,12 @@ group:
 
   # PR status labels - lifecycle labels, the read-only review signal relay, and
   # the centrally managed .github/labels.yml with the workflow that applies it.
-  # Enrolled: .github, ai-extensions, dashboard, docs (edge), lab, radius,
-  # recipes, resource-types-contrib and website. Add repositories here only
-  # after their own lifecycle-label workflows have been removed.
-  # docs syncs to edge, its default branch.
+  # All cohort repositories. Remove competing local label writers before sync;
+  # wellknown#188 removes its local labels workflow and script atomically.
+  # Live existing pr: labels are preserved below; terraform-private-modules and
+  # resource-types-verification have none. wellknown has only pr:standard.
   # Docs: .github/actions/pr-status-labels/README.md
-  - repos: |
-      radius-project/.github
-      radius-project/ai-extensions
-      radius-project/dashboard
-      radius-project/docs@edge
-      radius-project/lab
-      radius-project/radius
-      radius-project/recipes
-      radius-project/resource-types-contrib
-      radius-project/website
+  - repos: *all_sync_repos
     files:
       - source: workflow-templates/pr-status-labels.yml
         dest: .github/workflows/pr-status-labels.yml
@@ -245,6 +211,9 @@ group:
               - name: pr:standard
                 color: EDEDED
                 description: Standard pull request
+            deployment-engine:
+              - name: pr:standard
+                color: ededed
             radius:
               - name: pr:standard
                 color: 86a16a
@@ -258,22 +227,69 @@ group:
               - name: pr:important
                 color: 86a16a
                 description: High-impact changes needing special attention during release and in release notes
-
-  # Spellcheck (cspell) config and workflow for the documentation-heavy repos.
-  # Destination workflow keeps the existing `.yaml` extension so it overwrites
-  # the per-repo workflow instead of creating a duplicate.
-  - repos: |
-      radius-project/blog
-      radius-project/docs@edge
-      radius-project/radius
-      radius-project/resource-types-contrib
-      radius-project/website
-    files:
-      - source: sync-templates/.github/linters/.cspell.yml
-        dest: .github/linters/.cspell.yml
-
-      - source: workflow-templates/spellcheck.yml
-        dest: .github/workflows/spellcheck.yaml
+            wellknown:
+              - name: duplicate
+                color: CFD3D7
+                description: This issue or pull request already exists
+              - name: good first issue
+                color: 7057FF
+                description: Good for newcomers
+              - name: help wanted
+                color: "008672"
+                description: Extra attention is needed
+              - name: invalid
+                color: e4e669
+                description: This doesn't seem right
+              - name: question
+                color: D876E3
+                description: Further information is requested
+              - name: triaged
+                color: EEAC37
+                description: Triaged by project maintainers and in the backlog
+              - name: wontfix
+                color: FFFFFF
+                description: This will not be worked on
+              - name: deps/terraform
+                color: 006B75
+                description: Terraform dependency
+              - name: deps/devcontainer
+                color: 006B75
+                description: Dev Container dependency
+              - name: deps/github-actions
+                color: 006B75
+                description: GitHub Actions dependency
+              - name: deps/go
+                color: 006B75
+                description: Go dependency
+              - name: state/needs-more-details
+                color: CD42E6
+                description: Needs more details from the reporter
+              - name: state/stale
+                color: CD42E6
+                description: Stale or inactive work
+              - name: security
+                color: D73A4F
+                description: Security-related issues or dependencies
+              - name: pr:standard
+                color: 0E8A16
+                description: Standard pull request
+              # Keep the live names above and also create the new labels needed
+              # by wellknown#188. Do not rename the legacy dependency labels.
+              - name: dependencies
+                color: 0366D6
+                description: Pull requests that update a dependency file
+              - name: deps/devcontainers
+                color: 006B75
+                description: Dev Container dependency
+              - name: deps/opentofu
+                color: 006B75
+                description: OpenTofu dependency
+              - name: test-failure
+                color: d73a4a
+                description: A scheduled workflow or update job failed
+              - name: stale
+                color: CD42E6
+                description: Inactive pull request scheduled for automatic closure
 
   # ----------------------------------------------------------------------------
   # Dependabot - generated per-repo from one universal template. Declare only the
@@ -282,189 +298,132 @@ group:
   # Template: sync-templates/.github/dependabot.yml.njk
   # ----------------------------------------------------------------------------
 
-  - repos: |
-      radius-project/.github
+  - repos: *all_sync_repos
     files:
       - source: sync-templates/.github/dependabot.yml.njk
         dest: .github/dependabot.yml
         template:
-          ecosystems:
-            - type: github-actions
-              directories: ["/", "/workflow-templates", "/.github/actions/*"]
-
-  - repos: |
-      radius-project/ai-extensions
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: npm
-
-  # github-actions only
-  - repos: |
-      radius-project/community
-      radius-project/recipes
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-
-  - repos: |
-      radius-project/website
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gomod
-            - type: npm
-
-  - repos: |
-      radius-project/wellknown
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: devcontainers
-            - type: opentofu
-              directories: ["/**/*"]
-
-  - repos: |
-      radius-project/dashboard
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: npm
-            - type: devcontainers
-
-  - repos: |
-      radius-project/resource-types-contrib
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gomod
-            - type: devcontainers
-
-  - repos: |
-      radius-project/blog
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gomod
-            - type: npm
-
-  - repos: |
-      radius-project/bicep-types-aws
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gitsubmodule
-            - type: devcontainers
-            - type: gomod
-              directory: /src/aws-type-downloader
-            - type: npm
-              directory: /src/aws-type-generator
-
-  - repos: |
-      radius-project/radius
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-              directories:
-                - "/"
-                - "/.github/actions/*"
-            - type: gomod
-              directories:
-                - "/"
-                - "/test/magpiego"
-                - "/test/testrp"
-            - type: npm
-              directories:
-                - "/"
-                - "/typespec"
-                - "/hack/bicep-types-radius/src/typespec-bicep-types"
-            - type: docker
-              directories:
-                - "/"
-                - "/**/*"
-            - type: devcontainers
-
-  - repos: |
-      radius-project/docs@edge
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: devcontainers
-            - type: gomod
-            - type: npm
-
-  - repos: |
-      radius-project/samples@edge
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-            - type: gomod
-              directory: /samples/aws-sqs
-            - type: devcontainers
-            - type: gitsubmodule
-            - type: npm
-              directories:
-                - "/playwright"
-                - "/samples/dapr/nodeapp"
-                - "/samples/demo"
-                - "/samples/demo/client"
-              ignore:
-                - dependency-name: "*"
-                  update-types:
-                    - "version-update:semver-minor"
-                    - "version-update:semver-major"
-            - type: nuget
-              directories:
-                - "/samples/aws"
-                - "/samples/dapr/ui"
-            - type: pip
-              directory: /samples/volumes/src
-
-  - repos: |
-      radius-project/deployment-engine
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-              directories: ["/", "/.github/actions/*"]
-            - type: devcontainers
-            - type: dotnet-sdk
-            - type: nuget
-              ignore:
-                - dependency-name: "KubernetesClient"
-                  versions: [">=19.0.0"]
+          repo_ecosystems:
+            .github:
+              - type: github-actions
+                directories: ["/", "/workflow-templates", "/.github/actions/*"]
+            ai-extensions:
+              - type: github-actions
+              - type: npm
+            bicep-types-aws:
+              - type: github-actions
+              - type: gitsubmodule
+              - type: devcontainers
+              - type: gomod
+                directory: /src/aws-type-downloader
+              - type: npm
+                directory: /src/aws-type-generator
+            blog:
+              - type: github-actions
+              - type: gomod
+              - type: npm
+            community: &actions_only_ecosystems
+              - type: github-actions
+            dashboard:
+              - type: github-actions
+              - type: npm
+              - type: devcontainers
+            deployment-engine:
+              - type: github-actions
+                directories: ["/", "/.github/actions/*"]
+              - type: devcontainers
+              - type: dotnet-sdk
+              - type: nuget
+                ignore:
+                  - dependency-name: "KubernetesClient"
+                    versions: [">=19.0.0"]
+            docs:
+              - type: github-actions
+              - type: devcontainers
+              - type: gomod
+              - type: npm
+              - type: pip
+                directory: /.github/scripts
+            internal-issues: *actions_only_ecosystems
+            lab:
+              - type: github-actions
+              - type: pip
+                directory: /001-customer-support-agent/src/agent-runtime
+              - type: npm
+                directories:
+                  - /002-order-console/src/fulfillment-worker
+                  - /002-order-console/src/orders-api
+                  - /002-order-console/src/ui
+              - type: docker
+                directories:
+                  - /001-customer-support-agent/src/agent-runtime
+                  - /001-customer-support-agent/src/web
+                  - /002-order-console/src/fulfillment-worker
+                  - /002-order-console/src/orders-api
+                  - /002-order-console/src/ui
+              - type: terraform
+                directories:
+                  - /002-order-console/radius/recipes/azure/pubsub
+                  - /002-order-console/radius/recipes/azure/statestore
+                  - /002-order-console/radius/recipes/kubernetes/pubsub
+                  - /002-order-console/radius/recipes/kubernetes/statestore
+            on-call: *actions_only_ecosystems
+            radius:
+              - type: github-actions
+                directories: ["/", "/.github/actions/*"]
+              - type: gomod
+                directories: ["/", "/test/magpiego", "/test/testrp"]
+              - type: npm
+                directories: ["/", "/typespec", "/hack/bicep-types-radius/src/typespec-bicep-types"]
+              - type: docker
+                directories: ["/", "/**/*"]
+              - type: devcontainers
+            recipes: *actions_only_ecosystems
+            resource-types-contrib:
+              - type: github-actions
+              - type: gomod
+              - type: devcontainers
+            resource-types-verification:
+              - type: github-actions
+                directories: ["/", "/.github/actions/*"]
+              - type: docker
+                directories:
+                  - /tests/kafka/quarkus-kafka-quickstart
+                  - /tests/mysql/dockersamples-todo-list-app
+            roadmap: *actions_only_ecosystems
+            samples:
+              - type: github-actions
+              - type: gomod
+                directory: /samples/aws-sqs
+              - type: devcontainers
+              - type: gitsubmodule
+              - type: npm
+                directories:
+                  - "/playwright"
+                  - "/samples/dapr/nodeapp"
+                  - "/samples/demo"
+                  - "/samples/demo/client"
+                ignore:
+                  - dependency-name: "*"
+                    update-types:
+                      - "version-update:semver-minor"
+                      - "version-update:semver-major"
+              - type: nuget
+                directories:
+                  - "/samples/aws"
+                  - "/samples/dapr/ui"
+              - type: pip
+                directory: /samples/volumes/src
+            website:
+              - type: github-actions
+              - type: gomod
+              - type: npm
+            terraform-private-modules:
+              - type: github-actions
+              - type: terraform
+                directory: /kubernetes-redis
+            wellknown:
+              - type: github-actions
+              - type: devcontainers
+              - type: opentofu
+                directories: ["/**/*"]
