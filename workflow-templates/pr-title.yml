@@ -28,7 +28,6 @@ concurrency:
 jobs:
   check-pr-title:
     name: Check PR title
-    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -37,6 +36,7 @@ jobs:
     steps:
       - name: Run Semantic PR validation
         id: validate
+        if: github.event_name == 'pull_request_target'
         uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         with:
           wip: true
@@ -46,7 +46,7 @@ jobs:
       # WIP mode can leave an invalid title pending; make validation failures
       # explicit, including failures before title validation could run.
       - name: Mark title validation as failed
-        if: failure() && steps.validate.outcome == 'failure'
+        if: github.event_name == 'pull_request_target' && failure() && steps.validate.outcome == 'failure'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           ERROR_MESSAGE: ${{ steps.validate.outputs.error_message }}
@@ -65,15 +65,8 @@ jobs:
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
             })
 
-  check-merge-group:
-    name: Check PR title
-    if: github.event_name == 'merge_group'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      statuses: write
-    steps:
       - name: Mark title policy satisfied for the merge group
+        if: github.event_name == 'merge_group'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |

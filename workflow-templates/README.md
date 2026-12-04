@@ -7,7 +7,7 @@ The [shared baseline](../eng/SYNC.md#baseline-files) enrolls all 20 cohort repos
 
 ## PR titles
 
-[`pr-title.yml`](./pr-title.yml) validates Conventional Commit PR titles, including fork title edits, using metadata-only `pull_request_target`. Two mutually exclusive direct jobs retain the exact `Check PR title` name; validation failures post an explicit failure for `action-semantic-pull-request`, and merge groups post success for that context. Neither trigger has a branch filter and merge-group runs are never cancelled by concurrency. No PR code is checked out or executed. See [Conventional PR Titles](../eng/SYNC.md#conventional-pr-titles).
+[`pr-title.yml`](./pr-title.yml) validates Conventional Commit PR titles, including fork title edits, using metadata-only `pull_request_target`. One direct job retains the exact `Check PR title` name, with event-specific steps so no same-named skipped job can confuse required checks. Validation failures post an explicit failure for `action-semantic-pull-request`, and merge groups post success for that context. Neither trigger has a branch filter and merge-group runs are never cancelled by concurrency. No PR code is checked out or executed. See [Conventional PR Titles](../eng/SYNC.md#conventional-pr-titles).
 
 ## Stale pull requests
 
