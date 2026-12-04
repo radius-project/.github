@@ -53,17 +53,40 @@ function expectedBase(pull) {
   const body = pull.body ?? "";
   const start = "<!-- radius-release-plan:start -->";
   const end = "<!-- radius-release-plan:end -->";
-  if (body.split(start).length !== 2 || body.split(end).length !== 2) {
+  if (
+    body.split(start).length !== 2 ||
+    body.split(end).length !== 2 ||
+    body.indexOf(start) > body.indexOf(end)
+  ) {
     throw new Error("Generated release PR has no unique release plan");
   }
-  const plan = body.split(start)[1].split(end)[0];
-  const matches = [
-    ...plan.matchAll(/^\s*productCommit:\s*([0-9a-f]{40})\s*$/gm)
-  ];
-  if (matches.length !== 1) {
-    throw new Error("Release plan has no unique productCommit");
+  const plan = body
+    .slice(body.indexOf(start) + start.length, body.indexOf(end))
+    .trim()
+    .replace(/^```yaml\r?\n([\s\S]*)\r?\n```$/, "$1");
+  // Direct yq lookups collapse duplicate keys. Keep each entry until both
+  // the source mapping and its productCommit have been checked for uniqueness.
+  const query = `[to_entries[] | select(.key == "source") |
+    [.value | select(kind == "map") | to_entries[] |
+     select(.key == "productCommit") | .value]]`;
+  const sources = JSON.parse(
+    execFileSync("yq", ["-p=yaml", "-o=json", "-I=0", query, "-"], {
+      input: plan,
+      encoding: "utf8"
+    })
+  );
+  const [commits] = sources;
+  if (
+    sources.length !== 1 ||
+    commits.length !== 1 ||
+    typeof commits[0] !== "string" ||
+    !/^[0-9a-f]{40}$/.test(commits[0])
+  ) {
+    throw new Error(
+      "Release plan must have exactly one source.productCommit containing a full commit SHA"
+    );
   }
-  return matches[0][1];
+  return commits[0];
 }
 
 export function backportEntry(pull, channel) {

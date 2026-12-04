@@ -348,12 +348,70 @@ test("uses every current release label on a merged source PR", () => {
   );
 });
 
-test("release metadata retains its approved base", () => {
+function metadataBase(plan) {
+  const pull = source(14022);
+  pull.head.ref = "automation/prepare-release-0.63.0-rc.2";
+  pull.body = `<!-- radius-release-plan:start -->\n\`\`\`yaml\n${plan}\n\`\`\`\n<!-- radius-release-plan:end -->`;
+  return backportEntry(pull, "0.63").expected_base;
+}
+
+test("release metadata uses the frozen source, not a sibling or nested commit", () => {
+  const base = "cd3e876c83a8807af2c7497473124a3f88117be1";
+  const other = "a".repeat(40);
+  const sourceBlock = `source:
+  productRef: refs/remotes/origin/release/0.63
+  productCommit: ${base}
+  releaseCommit: null`;
+  const sibling = `siblingRepositories:
+  - name: bicep-types-aws
+    radiusPin:
+      productCommit: ${base}
+      expectedTree: ee4adb2cd8ea1338c9ef60865a5c59952c319d5e`;
+  assert.equal(
+    metadataBase(`schemaVersion: 2\n${sourceBlock}\n${sibling}`),
+    base
+  );
+  assert.equal(
+    metadataBase(`${sibling.replace(base, other)}\n${sourceBlock}
+  additionalMetadata:
+    productCommit: ${other}`),
+    base
+  );
+});
+
+test("a sibling pin cannot substitute for a missing, invalid or ambiguous source", () => {
+  const pin = "b".repeat(40);
+  const field = `  productCommit: ${pin}`;
+  for (const invalid of [
+    "",
+    "source: {}",
+    `source:\n  nested:\n  ${field}`,
+    "source:\n  productCommit: short",
+    `source:\n  productCommit: [${pin}]`,
+    `source:\n${field}\n${field}`,
+    `source:\n${field}\n  productCommit: null`,
+    `source:\n${field}\nsource: {}`
+  ]) {
+    assert.throws(
+      () =>
+        metadataBase(
+          `${invalid}\nsiblingRepositories:\n  - radiusPin:\n      productCommit: ${pin}`
+        ),
+      /source\.productCommit/,
+      invalid
+    );
+  }
+});
+
+test("only generated release metadata requires a marked plan", () => {
   const pull = source(101);
+  assert.equal(backportEntry(pull, "0.62").expected_base, "");
   pull.head.ref = "automation/prepare-release-0.62.0-rc.5";
   pull.body = `<!-- radius-release-plan:start -->\nsource:\n  productCommit: ${"b".repeat(40)}\n<!-- radius-release-plan:end -->`;
   assert.equal(backportEntry(pull, "0.62").expected_base, "b".repeat(40));
   pull.body = "";
+  assert.throws(() => backportEntry(pull, "0.62"), /unique release plan/);
+  pull.body = `<!-- radius-release-plan:end -->\n<!-- radius-release-plan:start -->\nsource:\n  productCommit: ${"b".repeat(40)}`;
   assert.throws(() => backportEntry(pull, "0.62"), /unique release plan/);
 });
 
