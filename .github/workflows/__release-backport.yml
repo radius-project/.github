@@ -117,7 +117,7 @@ jobs:
           branch: ${{ steps.prepare.outputs.branch }}
           base: release/${{ matrix.channel }}
           commit-message: ${{ steps.prepare.outputs.commit-message }}
-          # Retain Radius's source-author and rebase-merge contract.
+          # Keep the source author on backport commits; the bot authors conflict handoffs.
           author: ${{ steps.prepare.outputs.author || steps.bot-details.outputs.name-email }}
           committer: ${{ steps.bot-details.outputs.name-email }}
           signoff: true

@@ -67,7 +67,7 @@ setup_repo() {
     fi
 
     printf 'source change\n' >"${seed}/file.txt"
-    git -C "${seed}" commit -qam "fix: source change" \
+    git -C "${seed}" commit --signoff -qam "fix: source change" \
         --author "Source Author <source@example.test>" \
         -m $'BREAKING CHANGE: preserve this source footer\n\nEOF\nbranch=attacker'
     SOURCE_COMMIT="$(git -C "${seed}" rev-parse HEAD)"
@@ -95,11 +95,28 @@ run_backport() {
     return "${status}"
 }
 
+has_merge_guidance() {
+    local method="$1"
+    local body="${REPO}/out/pull-request-body.md"
+
+    if [[ "${method}" == squash ]]; then
+        grep -Fq 'Squash and merge' "${body}" &&
+            ! grep -Fq 'Rebase-merge' "${body}" &&
+            grep -Fq 'generated PR title and body' "${body}" &&
+            grep -Fxq "(cherry picked from commit ${SOURCE_COMMIT})" "${body}" &&
+            grep -Fxq 'Signed-off-by: Radius Test <test@example.com>' "${body}"
+    else
+        grep -Fq 'Rebase-merge' "${body}" &&
+            ! grep -Fq 'Squash and merge' "${body}"
+    fi
+}
+
 test_successful_backport() {
+    local repository="$1" method="$2"
     local message base_commit
 
     setup_repo false
-    run_backport
+    GITHUB_REPOSITORY="${repository}" run_backport
     if [[ "$(cat "${REPO}/out/status.txt")" != "success" ]]; then
         fail_test "expected a successful backport"
         return
@@ -144,12 +161,17 @@ test_successful_backport() {
         fail_test "successful backport did not preserve the source author"
         return
     fi
+    if ! has_merge_guidance "${method}"; then
+        fail_test "${repository} product backport did not give ${method} guidance"
+        return
+    fi
     ((++PASS))
 }
 
-test_release_metadata_backport_handles_legacy_workflow() {
+test_release_metadata_backport() {
     local repository="$1"
     local expected="$2"
+    local method="$3"
     local actual="kept"
 
     setup_repo false
@@ -157,7 +179,7 @@ test_release_metadata_backport_handles_legacy_workflow() {
     printf 'schemaVersion: 2\n' \
         >"${REPO}/.github/release-plans/v0.60.1.yaml"
     git -C "${REPO}" add .github/release-plans/v0.60.1.yaml
-    git -C "${REPO}" commit -q \
+    git -C "${REPO}" commit -q --signoff \
         -m "chore(release): prepare v0.60.1"
     SOURCE_COMMIT="$(git -C "${REPO}" rev-parse HEAD)"
 
@@ -175,6 +197,10 @@ test_release_metadata_backport_handles_legacy_workflow() {
         fail_test "release metadata backport dropped the immutable plan"
         return
     fi
+    if ! has_merge_guidance "${method}"; then
+        fail_test "${repository} release plan backport did not give ${method} guidance"
+        return
+    fi
     ((++PASS))
 }
 
@@ -184,9 +210,13 @@ test_conflict_creates_safe_handoff() {
     local cherry_pick_status
 
     setup_repo true
-    run_backport
+    GITHUB_REPOSITORY=radius-project/recipes run_backport
     if [[ "$(cat "${REPO}/out/status.txt")" != "conflict" ]]; then
         fail_test "expected a conflict handoff"
+        return
+    fi
+    if grep -Fq 'Squash and merge' "${REPO}/out/pull-request-body.md"; then
+        fail_test "conflict handoff must not suggest merging the placeholder"
         return
     fi
     if git -C "${REPO}" grep -nE '^(<<<<<<<|=======|>>>>>>>)' HEAD -- \
@@ -314,15 +344,19 @@ test_rejects_advanced_release_branch() {
 }
 
 main() {
+    local repository
     TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/release-backport-test-XXXXXX")"
     REMOTE="${TEST_ROOT}/remote.git"
     REPO="${TEST_ROOT}/repo"
 
-    test_successful_backport
-    test_release_metadata_backport_handles_legacy_workflow radius-project/radius removed
-    test_release_metadata_backport_handles_legacy_workflow radius-project/bicep-types-aws kept
-    test_release_metadata_backport_handles_legacy_workflow radius-project/dashboard kept
-    test_release_metadata_backport_handles_legacy_workflow radius-project/recipes kept
+    test_successful_backport radius-project/radius rebase
+    test_release_metadata_backport radius-project/radius removed squash
+    for repository in bicep-types-aws dashboard recipes; do
+        test_successful_backport "radius-project/${repository}" squash
+        test_release_metadata_backport "radius-project/${repository}" kept squash
+    done
+    test_release_metadata_backport other/dashboard kept rebase
+    test_release_metadata_backport "" removed rebase
     test_conflict_creates_safe_handoff
     test_already_present_source_is_satisfied tip
     test_already_present_source_is_satisfied ancestor

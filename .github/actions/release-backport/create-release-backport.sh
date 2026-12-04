@@ -93,7 +93,16 @@ write_pr_body() {
             echo "and mark this pull request ready for review."
         else
             echo "The source squash commit was cherry-picked with \`-x\`."
-            echo "Rebase-merge this pull request to preserve its commit title."
+            if backport_may_be_tagged; then
+                echo "Use **Squash and merge** so GitHub signs the commit that may be tagged."
+                echo "Keep the generated PR title and body, including the provenance below."
+                echo
+                git show -s \
+                    --format='(cherry picked from commit %H)%n%n%(trailers:key=Signed-off-by)' \
+                    "${SOURCE_COMMIT}"
+            else
+                echo "Rebase-merge this pull request to preserve its commit title."
+            fi
         fi
     } >"${body_file}"
 }
@@ -105,6 +114,16 @@ is_release_metadata_commit() {
     fi
     git diff-tree --no-commit-id --name-only -r "${SOURCE_COMMIT}" -- \
         '.github/release-plans/*.yaml' | grep -q .
+}
+
+backport_may_be_tagged() {
+    case "${GITHUB_REPOSITORY:-}" in
+        radius-project/radius) is_release_metadata_commit ;;
+        radius-project/bicep-types-aws | radius-project/dashboard | radius-project/recipes)
+            return 0
+            ;;
+        *) return 1 ;;
+    esac
 }
 
 remove_legacy_release_workflow() {
