@@ -24,6 +24,7 @@ This document describes the centralized file synchronization used across the `ra
 - [Sync Templates](#sync-templates)
   - [Dependency Configuration](#dependency-configuration)
   - [Repository-Specific Lint Configuration](#repository-specific-lint-configuration)
+  - [Copilot Instructions and Skills](#copilot-instructions-and-skills)
 - [Workflow Templates](#workflow-templates)
   - [1. GitHub Workflow Templates (UI)](#1-github-workflow-templates-ui)
   - [2. Synced Workflows](#2-synced-workflows)
@@ -215,18 +216,20 @@ gh api --paginate orgs/radius-project/repos \
   --jq '.[] | select((.archived | not) and .custom_properties.sync == "true") | .full_name' | sort
 ```
 
-`radius`, `terraform-private-modules` and `resource-types-verification` have `sync=false`, and `skills` is archived. Their existing mappings are kept unchanged in a separate section of `sync.yml`; do not add files or repositories there.
+`radius`, `terraform-private-modules` and `resource-types-verification` have `sync=false`, and `skills` is archived. Their existing mappings are kept in a separate section of `sync.yml`; do not add repositories there. Shared files they already receive, such as `.editorconfig` and `.gitattributes`, follow the central source. `radius` also receives the shared [Copilot instructions and skills](#copilot-instructions-and-skills) through its own group.
 
 ### Baseline Files
 
 | Scope | Repositories | Files |
 | --- | --- | --- |
-| Baseline | Whole cohort | Workflows `pr-title.yml`, `pr-author.yml`, `dependabot-manager.yml`, `dependabot-failures.yml`, `issue-metrics.yml` and `lockfile-registry-policy.yml`; `.github/pull_request_template.md`; `.markdownlint.yml`, `.shellcheckrc` and `.yamllint.yml` linters; `.github/dependabot.yml` |
-| Public | Cohort except `deployment-engine`, `internal-issues`, `on-call` and `wellknown` | `LICENSE`, `.gitattributes`, `.editorconfig`, `.markdownlint-cli2.yaml`, `.prettierrc.yml`, `CODEOWNERS` and `dependency-review.yml` |
+| Baseline | Whole cohort | Workflows `pr-title.yml`, `pr-author.yml`, `dependabot-manager.yml`, `dependabot-failures.yml`, `issue-metrics.yml`, `lockfile-registry-policy.yml`, `dependency-review.yml` and `close-stale-prs.yml`; `.github/pull_request_template.md`; `.gitattributes` and `.editorconfig`; `.markdownlint.yml`, `.markdownlint-cli2.yaml`, `.prettierrc.yml`, `.shellcheckrc` and `.yamllint.yml` linters; `.github/dependabot.yml`; `github-workflows` and `markdown` Copilot instructions; `conventional-commit` and `markdown-lint` skills |
+| License and code owners | Cohort except `internal-issues` and `on-call` | `LICENSE` and `CODEOWNERS` |
 | PR status labels | Cohort except `wellknown` | `pr-status-labels.yml`, `pr-review-signal.yml` and `labels.yml` workflows and the rendered `.github/labels.yml` |
-| Opt-in | Listed per group | Release backports, spellcheck, stale PRs and Copilot instructions |
+| Opt-in | Listed per group | Release backports and spellcheck |
 
-The six baseline workflows use one directory mapping from `workflow-templates/` to `.github/workflows/` with an explicit filename `include` list and `deleteOrphaned: false`. Template UI JSON, README files and opt-in workflows are not copied; repository-owned destination workflows are not deleted. The Dependabot configuration uses one file mapping with `repos: *all_sync_repos` and repository-keyed ecosystem data. The separate legacy `radius` mapping stays unchanged.
+The eight baseline workflows use one directory mapping from `workflow-templates/` to `.github/workflows/` with an explicit filename `include` list and `deleteOrphaned: false`. Template UI JSON, README files and opt-in workflows are not copied; repository-owned destination workflows are not deleted. The Dependabot configuration uses one file mapping with `repos: *all_sync_repos` and repository-keyed ecosystem data. The separate legacy `radius` mapping stays unchanged.
+
+`.editorconfig` and `.gitattributes` are one superset for every repository; a language section applies only where matching files exist. They include the C# and .NET sections from `deployment-engine`, whose `dotnet format --verify-no-changes` check passes with the merged files, plus CRLF line endings for `*.sln` and `wellknown`'s `*.winfile`.
 
 Each `.github/dependabot.yml` declares only the ecosystems and manifest directories present in that repository; see [Dependency Configuration](#dependency-configuration). Release, content-publishing, deployment and validation workflows (for example Hugo publishing and Bicep validation) stay repository-owned because they differ per repository.
 
@@ -234,16 +237,17 @@ Each `.github/dependabot.yml` declares only the ecosystems and manifest director
 
 | Repository | Not synced | Reason |
 | --- | --- | --- |
-| `deployment-engine` | `.editorconfig`, `.gitattributes`, `dependency-review.yml` | Private without GitHub Advanced Security, which dependency review needs. Its C# `.editorconfig` and `.gitattributes` are enforced by `dotnet format --verify-no-changes`. |
-| `internal-issues` | `LICENSE`, `CODEOWNERS`, `dependency-review.yml` | Private and confidential, without GitHub Advanced Security. It has no license and no `maintainers-`/`approvers-` teams. |
-| `on-call` | `LICENSE`, `CODEOWNERS` | Private, with no license and no `maintainers-`/`approvers-` teams. It has GitHub Advanced Security, so it gets dependency review. Its custom digest workflow stays local. |
-| `wellknown` | `LICENSE`, `CODEOWNERS`, `.editorconfig`, `.gitattributes`, `.markdownlint-cli2.yaml`, `.prettierrc.yml`, `.cspell.yml`, `dependency-review.yml`, PR status labels | Its configs differ in behavior; see [Repository-Specific Lint Configuration](#repository-specific-lint-configuration). Its `pr.yml` already calls the shared dependency review behind an approval gate. Its own labels workflow deletes unlisted labels. |
+| `internal-issues` | `LICENSE`, `CODEOWNERS` | Private and confidential, with no license and no `maintainers-`/`approvers-` teams. |
+| `on-call` | `LICENSE`, `CODEOWNERS` | Private, with no license and no `maintainers-`/`approvers-` teams. Its custom digest workflow stays local. |
+| `wellknown` | `.cspell.yml`, PR status labels | Its cspell patterns and exclusions differ in behavior; see [Repository-Specific Lint Configuration](#repository-specific-lint-configuration). Its own labels workflow deletes unlisted labels. |
 
 ### Prerequisites and Caveats
 
 - **PR titles.** `Check PR title` reports on every cohort PR and merge group. Only `wellknown`'s ruleset requires it; elsewhere it flags non-Conventional titles without blocking merges. Making it required is a separate ruleset decision.
 - **Dependabot manager.** Cohort-wide enrollment is an explicitly approved proposal, not proof of credential readiness. **Do not merge the downstream sync PRs for `internal-issues` or `on-call` until an administrator verifies the App installation, requested grants and visibility of `DEPENDABOT_MANAGER_BOT_CLIENT_ID` / `DEPENDABOT_MANAGER_BOT_PRIVATE_KEY` in the Dependabot secret scope, using the same App and private key as the central Actions credentials.** Actions-secret visibility alone does not establish Dependabot-secret visibility; the latter's organization API returned HTTP 403 during this review. No secret values were read. Every manager consumer needs the [required permissions](../.github/actions/dependabot-merge/README.md#prerequisites); other new consumers need the same verification before activation.
 - **Merge policy.** Eligible non-major updates, including security updates, are approved and have per-PR auto-merge enabled, or are handed to the scheduler in enrolled queue repositories. Scheduler enrollment is separate from sync enrollment, through `DEPENDABOT_MERGE_REPOSITORIES`. Repository owners must accept the current required-check coverage before activating the manager: `on-call` has none and `internal-issues` requires only DCO. In `wellknown`, PRs changed by its lint auto-fix need manual queue admission and merge; see [Wellknown cutover](../.github/actions/dependabot-merge/README.md#wellknown-cutover).
+- **Dependency review.** [`__dependency-review.yml`](../.github/workflows/__dependency-review.yml) first calls the dependency graph compare API for the PR. If that returns HTTP 403 for any reason other than rate limiting, which happens when the repository lacks dependency review support, the job writes a notice and job summary and passes without reviewing. Otherwise it fails on findings as before. During this review only `deployment-engine`, private without GitHub Advanced Security, returned 403; `internal-issues` and `on-call` support dependency review.
+- **Code owners.** `wellknown`'s `CODEOWNERS` is rendered from the shared template, with its nine on-call paths listed under `oncall_paths`. The template also makes on-call a co-owner of dependency manifests, `.github/*.yml` files and workflows there. `/.github/config/s` is kept verbatim even though it matches no path; the directory is `.github/configs/`. Its `LICENSE` changes from the unfilled Apache 2.0 placeholder to the shared copyright text.
 - **Scheduled runs.** `pr-status-labels.yml` reconciles every 15 minutes. On the private `deployment-engine`, `internal-issues` and `on-call` each short run bills at least one Actions minute, about 2,900 minutes a month per repository. `issue-metrics.yml` uses read-only issues/PR permissions to write weekly and monthly job summaries and upload `issue_metrics.md` artifacts retained for 30 days; it does not create report issues. Searches and artifacts stay in the calling repository, including confidential `internal-issues`. `dependabot-failures.yml` uses the repository job token to keep one `test-failure` issue open while updates fail; all current cohort repositories have Issues enabled.
 - **`pull_request_target`.** `pr-author.yml` and `pr-status-labels.yml` run only trusted code from this repository; each repository's Actions policy must allow `pull_request_target`.
 
@@ -251,7 +255,8 @@ Each `.github/dependabot.yml` declares only the ecosystems and manifest director
 
 1. Merge the central change first; synced callers reference reusable workflows at `@main`.
 2. The Sync workflow opens one pull request per repository; it does not merge them or provision credentials. Review each against the [prerequisites](#prerequisites-and-caveats). Keep `internal-issues` and `on-call` sync PRs unmerged until an administrator confirms the manager credentials and grants; owner review must also accept their check coverage and scheduled-run cost. Required checks and rulesets are unchanged.
-3. For `wellknown`, merge [radius-project/wellknown#188](https://github.com/radius-project/wellknown/pull/188) before its sync pull request. It replaces the local assignee workflow and embedded Dependabot manager atomically, adds narrow pinact exceptions for the new reporter callers and retains `test-failure` in its delete-unlisted-label catalog. Never merge a sync-only caller addition first, or two handlers run; reporter sync also depends on those compatibility changes.
+3. For `wellknown`, merge [radius-project/wellknown#188](https://github.com/radius-project/wellknown/pull/188) before its sync pull request. It replaces the local assignee workflow, embedded Dependabot manager and embedded dependency review job atomically with the standard callers. It also adopts the shared formatter and lint configurations, `LICENSE` and `CODEOWNERS` byte-for-byte with the resulting reformatting, adds narrow pinact exceptions for the `@main` callers and keeps `stale` and `test-failure` in its delete-unlisted-label catalog. Never merge a sync-only caller addition first, or two handlers run.
+4. `radius` and `ai-extensions` replace their `radius-conventional-commit` and `radius-markdown-lint` skills with the shared `conventional-commit` and `markdown-lint` skills in their own PRs, adopting the published bytes and repointing references. Merge those before their sync PRs so neither repository carries two copies of a skill.
 
 ---
 
@@ -277,7 +282,20 @@ Every cohort repository has a `.github/dependabot.yml`. `roadmap`, `on-call`, `i
 
 ### Repository-Specific Lint Configuration
 
-`wellknown` syncs only the behaviorally equivalent `.markdownlint.yml`, `.shellcheckrc` and `.yamllint.yml` from the generic lint configuration. Its `.markdownlint-cli2.yaml` exclusions, `.prettierrc.yml` formatting options and `.cspell.yml` patterns and exclusions remain local because replacing them would change lint behavior. The `Check Lint` and `Check Terraform` jobs and unique lint auto-fix remain repository-owned. Its dependency-review job retains local event and approval gating while calling the central [`__dependency-review.yml`](../.github/workflows/__dependency-review.yml) implementation. Its local author assignment and embedded Dependabot manager are replaced atomically by the standard callers, as described under [PR Author Assignment](#pr-author-assignment) and [Dependabot Auto-Merge](#dependabot-auto-merge).
+`wellknown` adopts the shared `.markdownlint-cli2.yaml`, whose ignores are a superset of its own, and the shared `.prettierrc.yml`, moving from a print width of 120 and single quotes to the shared 80 and double quotes; it reformats in the same consumer change. Its `.cspell.yml` patterns and exclusions remain local because replacing them would change spellcheck behavior. The `Check Lint` and `Check Terraform` jobs and unique lint auto-fix remain repository-owned. Its local author assignment, embedded Dependabot manager and embedded dependency review job are replaced atomically by the standard callers, as described under [PR Author Assignment](#pr-author-assignment), [Dependabot Auto-Merge](#dependabot-auto-merge) and [Rollout](#rollout).
+
+### Copilot Instructions and Skills
+
+The baseline syncs repository-agnostic Copilot customizations to every cohort repository and to `radius`:
+
+| Source | Destination | Purpose |
+| --- | --- | --- |
+| [`github-workflows.instructions.md`](../sync-templates/.github/instructions/github-workflows.instructions.md) | `.github/instructions/github-workflows.instructions.md` | Workflow design, fork safety, naming and security conventions, consistent with the shared callers, SHA pinning and the direct `Check PR title` job |
+| [`markdown.instructions.md`](../sync-templates/.github/instructions/markdown.instructions.md) | `.github/instructions/markdown.instructions.md` | Markdown conventions not enforced by the linters |
+| [`conventional-commit`](../sync-templates/.github/skills/conventional-commit/SKILL.md) | `.github/skills/conventional-commit/SKILL.md` | Conventional Commit PR titles and commit subjects, using the types allowed by the synced `pr-title.yml` |
+| [`markdown-lint`](../sync-templates/.github/skills/markdown-lint/SKILL.md) | `.github/skills/markdown-lint/SKILL.md` | Markdown checks and fixes through the repository's entry point, with an `npx markdownlint-cli2` fallback |
+
+The Markdown instructions and skill use the repository's own Markdown lint entry point in this order: a `package.json` script, a Taskfile task, a Makefile target, then `npx markdownlint-cli2 --config .github/linters/.markdownlint-cli2.yaml`. Repository-specific instructions and skills stay local under other names. `shell.instructions.md` remains synced only to `radius`.
 
 ---
 
@@ -398,9 +416,9 @@ The caller follows the existing organization convention of referencing `__pr-aut
 
 ### Stale Pull Requests
 
-[`__close-stale-prs.yml`](../.github/workflows/__close-stale-prs.yml) owns the existing PR-only stale policy shared by `docs` and `samples`. The [`close-stale-prs.yml` caller](../workflow-templates/close-stale-prs.yml) syncs to their existing `.github/workflows/close-stale-prs.yml` paths on their default branch, **`edge`**, avoiding a second scheduled workflow.
+[`__close-stale-prs.yml`](../.github/workflows/__close-stale-prs.yml) owns the PR-only stale policy previously shared by `docs` and `samples`. The [`close-stale-prs.yml` caller](../workflow-templates/close-stale-prs.yml) is part of the [baseline](#baseline-files) for the whole cohort, at `.github/workflows/close-stale-prs.yml`; in `docs` and `samples` it replaces the existing file on their default branch, **`edge`**, avoiding a second scheduled workflow.
 
-The schedule remains daily at 18:00 UTC. The pinned action, Ubuntu runner, five-minute timeout, stale message and label are unchanged: mark PRs after 90 inactive days, close them after another 7 days, and never mark or close issues. Only `pull-requests: write` is granted. Merge the reusable implementation into central `main` before merging the downstream Sync PRs; no manual dispatch or settings change is needed.
+The schedule remains daily at 18:00 UTC. The pinned action, Ubuntu runner, five-minute timeout, stale message and `stale` label are unchanged: mark PRs after 90 inactive days, close them after another 7 days, and never mark or close issues. PRs labeled `pr:do-not-merge` or `pr:needs-author-response` are exempt, so a hold or an open question to the author never expires automatically. Dependabot PRs follow the same rules; their rebases and pushes reset inactivity, and when one is closed, Dependabot skips that version and opens a new PR for a later release. Only `pull-requests: write` is granted. The shared labels workflow never deletes unlisted labels, so the `stale` label it creates persists; `wellknown`, whose labels workflow does delete them, lists `stale` explicitly. Merge the reusable implementation into central `main` before merging the downstream Sync PRs; no manual dispatch or settings change is needed.
 
 ### PR Status Labels
 

@@ -41,6 +41,9 @@ group:
       # wellknown: merge radius-project/wellknown#188 before the consumer sync.
       # internal-issues/on-call: do not merge the downstream sync PR until an
       # admin verifies the manager App grants and Dependabot-scope credentials.
+      # dependency-review skips with a notice where the dependency graph compare
+      # API returns HTTP 403 (deployment-engine has no GitHub Advanced Security).
+      # close-stale-prs closes inactive PRs only, never issues.
       - source: workflow-templates/
         dest: .github/workflows/
         include: |
@@ -50,13 +53,29 @@ group:
           dependabot-failures.yml
           issue-metrics.yml
           lockfile-registry-policy.yml
+          dependency-review.yml
+          close-stale-prs.yml
         deleteOrphaned: false
 
       - source: sync-templates/.github/pull_request_template.md
         dest: .github/pull_request_template.md
 
+      # One superset for every repository: language sections apply only where
+      # those files exist (for example the .NET sections in deployment-engine).
+      - source: sync-templates/.gitattributes
+        dest: .gitattributes
+
+      - source: sync-templates/.editorconfig
+        dest: .editorconfig
+
       - source: sync-templates/.github/linters/.markdownlint.yml
         dest: .github/linters/.markdownlint.yml
+
+      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
+        dest: .github/linters/.markdownlint-cli2.yaml
+
+      - source: sync-templates/.github/linters/.prettierrc.yml
+        dest: .github/linters/.prettierrc.yml
 
       - source: sync-templates/.github/linters/.shellcheckrc
         dest: .github/linters/.shellcheckrc
@@ -64,8 +83,19 @@ group:
       - source: sync-templates/.github/linters/.yamllint.yml
         dest: .github/linters/.yamllint.yml
 
-  # Public cohort repositories: license, code owners, formatting configs and
-  # dependency review.
+      - source: sync-templates/.github/instructions/github-workflows.instructions.md
+        dest: .github/instructions/github-workflows.instructions.md
+
+      - source: sync-templates/.github/instructions/markdown.instructions.md
+        dest: .github/instructions/markdown.instructions.md
+
+      - source: sync-templates/.github/skills/conventional-commit/SKILL.md
+        dest: .github/skills/conventional-commit/SKILL.md
+
+      - source: sync-templates/.github/skills/markdown-lint/SKILL.md
+        dest: .github/skills/markdown-lint/SKILL.md
+
+  # Public cohort repositories: license and code owners.
   - repos: |
       radius-project/.github
       radius-project/ai-extensions
@@ -84,18 +114,6 @@ group:
       - source: sync-templates/LICENSE.APACHE20
         dest: LICENSE
 
-      - source: sync-templates/.gitattributes
-        dest: .gitattributes
-
-      - source: sync-templates/.editorconfig
-        dest: .editorconfig
-
-      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
-        dest: .github/linters/.markdownlint-cli2.yaml
-
-      - source: sync-templates/.github/linters/.prettierrc.yml
-        dest: .github/linters/.prettierrc.yml
-
       - source: sync-templates/.github/CODEOWNERS.njk
         dest: .github/CODEOWNERS
         template: &codeowners_template
@@ -113,60 +131,33 @@ group:
           oncall_paths:
             bicep-types-aws:
               - /bicep-types
+            wellknown:
+              - "**/.terraform.lock.hcl"
+              - /.devcontainer/devcontainer.json
+              - /.node-version
+              - /.python-version
+              - /.github/config/s
+              - /.github/linters/
+              - /.taskfiles/
+              - /Taskfile.yml
+              - /.github/labels.yml
 
-      - source: workflow-templates/dependency-review.yml
-        dest: .github/workflows/dependency-review.yml
-
-  # deployment-engine (private, no GitHub Advanced Security): no
-  # dependency-review. It keeps its own C#-specific .editorconfig and
-  # .gitattributes, which `dotnet format --verify-no-changes` enforces.
+  # deployment-engine and wellknown (private): license and code owners.
   - repos: |
       radius-project/deployment-engine
+      radius-project/wellknown
     files:
       - source: sync-templates/LICENSE.APACHE20
         dest: LICENSE
-
-      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
-        dest: .github/linters/.markdownlint-cli2.yaml
-
-      - source: sync-templates/.github/linters/.prettierrc.yml
-        dest: .github/linters/.prettierrc.yml
 
       - source: sync-templates/.github/CODEOWNERS.njk
         dest: .github/CODEOWNERS
         template: *codeowners_template
 
-  # on-call and internal-issues (private): formatting configs only. They have
-  # no LICENSE, and no maintainers-/approvers- teams for CODEOWNERS.
-  - repos: |
-      radius-project/internal-issues
-      radius-project/on-call
-    files:
-      - source: sync-templates/.gitattributes
-        dest: .gitattributes
-
-      - source: sync-templates/.editorconfig
-        dest: .editorconfig
-
-      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
-        dest: .github/linters/.markdownlint-cli2.yaml
-
-      - source: sync-templates/.github/linters/.prettierrc.yml
-        dest: .github/linters/.prettierrc.yml
-
-  # Dependency review needs GitHub Advanced Security on private repositories:
-  # on-call has it; deployment-engine and internal-issues do not.
-  - repos: |
-      radius-project/on-call
-    files:
-      - source: workflow-templates/dependency-review.yml
-        dest: .github/workflows/dependency-review.yml
-
-  # wellknown keeps its own LICENSE, CODEOWNERS, .editorconfig, .gitattributes,
-  # markdownlint-cli2, Prettier and cspell configs. Its pr.yml already calls
-  # the shared dependency review behind an approval gate, and its own labels
-  # workflow manages labels, so it is not in the dependency-review or
-  # PR status labels groups.
+  # internal-issues and on-call (private) have no LICENSE and no maintainers-/
+  # approvers- teams for CODEOWNERS. wellknown keeps its own cspell config, and
+  # its own labels workflow manages labels, so it is not in the PR status
+  # labels group.
 
   # ----------------------------------------------------------------------------
   # Existing mappings for repositories outside the sync cohort (radius,
@@ -243,12 +234,19 @@ group:
       - source: sync-templates/.github/instructions/shell.instructions.md
         dest: .github/instructions/shell.instructions.md
 
-  - repos: |
-      radius-project/radius
-      radius-project/ai-extensions
-    files:
+      # radius is outside the sync cohort but uses the shared instructions and
+      # skills too.
+      - source: sync-templates/.github/instructions/github-workflows.instructions.md
+        dest: .github/instructions/github-workflows.instructions.md
+
       - source: sync-templates/.github/instructions/markdown.instructions.md
         dest: .github/instructions/markdown.instructions.md
+
+      - source: sync-templates/.github/skills/conventional-commit/SKILL.md
+        dest: .github/skills/conventional-commit/SKILL.md
+
+      - source: sync-templates/.github/skills/markdown-lint/SKILL.md
+        dest: .github/skills/markdown-lint/SKILL.md
 
   # Backports from main into existing release/X.Y branches.
   - repos: |
@@ -351,13 +349,6 @@ group:
       - source: workflow-templates/spellcheck.yml
         dest: .github/workflows/spellcheck.yaml
 
-  # Existing PR-only stale policy, preserving the workflow path.
-  - repos: |
-      radius-project/docs
-      radius-project/samples
-    files:
-      - source: workflow-templates/close-stale-prs.yml
-        dest: .github/workflows/close-stale-prs.yml
   # ----------------------------------------------------------------------------
   # Dependabot - generated per-repo from one universal template. Declare only the
   # package ecosystems each repo uses. For single-path configs, omit `directory` to
