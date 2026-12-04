@@ -131,6 +131,8 @@ ignorePaths:
   - "**/_vendor/**"
   - "**/public/**"
   - "**/resources/_gen/**"
+  # Generated Bicep schema Markdown, including AWS type documentation.
+  - "**/artifacts/bicep/**"
   - "**/holding-pen/**"
   - "**/redirect/**"
   - "**/presentation-pack/**"
