@@ -3,11 +3,11 @@
 - [Creating workflow templates for your organization](https://docs.github.com/en/actions/how-tos/reuse-automations/create-workflow-templates)
 - [Metadata file requirements](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#metadata-file-requirements)
 
-The [shared baseline](../eng/SYNC.md#baseline-files) syncs eight explicitly allowlisted workflow files from this directory; it does not copy this README, UI metadata or opt-in workflows, and never deletes repository-owned workflows. Cohort-wide Dependabot manager enrollment proposes a reviewable downstream PR, not credential readiness. In particular, `internal-issues` and `on-call` must not merge that PR before an administrator verifies the [App and Dependabot-secret prerequisites](../eng/SYNC.md#prerequisites-and-caveats).
+The [shared baseline](../eng/SYNC.md#baseline-files) enrolls all 20 cohort repositories. Eight workflow files use an explicit directory allowlist; spellcheck retains its `.yaml` destination through a separate mapping, and the shared labels group supplies its three workflows. This README, UI metadata and opt-in workflows are not copied by the directory mapping; repository-owned workflows are never deleted. Cohort-wide Dependabot manager enrollment proposes a reviewable downstream PR, not credential readiness. In particular, `internal-issues` and `on-call` must not merge that PR before an administrator verifies the [App and Dependabot-secret prerequisites](../eng/SYNC.md#prerequisites-and-caveats). Release backports remain opt-in for their App secrets; CodeQL stays repository-specific.
 
 ## PR titles
 
-[`pr-title.yml`](./pr-title.yml) validates Conventional Commit PR titles, including title edits, and preserves the existing `Check PR title` required check and merge-queue behavior. It is intentionally a direct-job template rather than a reusable-workflow caller to keep that check name unchanged. It is synced to the whole [sync cohort](../eng/SYNC.md#sync-cohort); only `wellknown`'s ruleset requires the check. See [Conventional PR Titles](../eng/SYNC.md#conventional-pr-titles).
+[`pr-title.yml`](./pr-title.yml) validates Conventional Commit PR titles, including fork title edits, using metadata-only `pull_request_target`. Two mutually exclusive direct jobs retain the exact `Check PR title` name; validation failures post an explicit failure for `action-semantic-pull-request`, and merge groups post success for that context. Neither trigger has a branch filter and merge-group runs are never cancelled by concurrency. No PR code is checked out or executed. See [Conventional PR Titles](../eng/SYNC.md#conventional-pr-titles).
 
 ## Stale pull requests
 
@@ -16,6 +16,10 @@ The [shared baseline](../eng/SYNC.md#baseline-files) syncs eight explicitly allo
 ## Dependency review
 
 [`dependency-review.yml`](./dependency-review.yml) is synced to the whole [sync cohort](../eng/SYNC.md#sync-cohort). By policy, the shared workflow skips with a visible notice only when the repository is private and the dependency graph compare API returns a non-rate-limit HTTP 403. Public-repository 403s, rate limits and other failures remain fatal. A private-repository skip does not prove that the feature is unsupported; owners should verify availability and token permissions. See [Prerequisites and Caveats](../eng/SYNC.md#prerequisites-and-caveats).
+
+## Spellcheck
+
+[`spellcheck.yml`](./spellcheck.yml) syncs to `.github/workflows/spellcheck.yaml` for the whole cohort with the common cspell config. An empty `.cspellignore` seed uses `replace: false`; repositories own their word lists afterwards. Merge independent dictionary-only PRs before the central change, which automatically triggers Sync. Workflow-cutover consumers require central first; if their dictionaries land after sync PR generation, regenerate Sync afterwards so it sees the existing files, preserving real words when resolving seed conflicts. See [Rollout](../eng/SYNC.md#rollout). All synced Markdown/YAML must pass with an empty word list; template-only identifiers are handled centrally, not added to consumers' dictionaries.
 
 ## PR status labels
 
@@ -27,4 +31,4 @@ The [shared baseline](../eng/SYNC.md#baseline-files) syncs eight explicitly allo
 
 ## Lockfile registry policy
 
-[`lockfile-registry-policy.yml`](./lockfile-registry-policy.yml) checks tracked lockfiles and package-source configuration across npm, Yarn, pnpm, Python, .NET, and other package ecosystems. The reusable workflow defaults to blocking `*.pkgs.visualstudio.com` and `pkgs.dev.azure.com`; target repositories can replace the list using the `LOCKFILE_BLOCKED_REGISTRIES` Actions variable without editing the synced caller. The existing Sync workflow distributes the caller to the [sync cohort](../eng/SYNC.md#sync-cohort) and the other repositories listed in [`.github/sync.yml`](../.github/sync.yml). See the [Lockfile Registry Policy documentation](../.github/actions/lockfile-registry-policy/README.md) for wildcard semantics, coverage, limitations, and rollout prerequisites.
+[`lockfile-registry-policy.yml`](./lockfile-registry-policy.yml) checks tracked lockfiles and package-source configuration across npm, Yarn, pnpm, Python, .NET, and other package ecosystems. The reusable workflow defaults to blocking `*.pkgs.visualstudio.com` and `pkgs.dev.azure.com`; target repositories can replace the list using the `LOCKFILE_BLOCKED_REGISTRIES` Actions variable without editing the synced caller. The existing Sync workflow distributes the caller to the whole [sync cohort](../eng/SYNC.md#sync-cohort) through [`.github/sync.yml`](../.github/sync.yml). See the [Lockfile Registry Policy documentation](../.github/actions/lockfile-registry-policy/README.md) for wildcard semantics, coverage, limitations, and rollout prerequisites.

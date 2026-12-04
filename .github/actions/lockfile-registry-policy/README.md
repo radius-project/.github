@@ -83,7 +83,7 @@ Files must be UTF-8 or BOM-marked UTF-16. Matching symlinks, unreadable files, i
 
 ## Organization rollout
 
-The existing [Sync workflow](../../workflows/sync.yml) distributes the caller through [`.github/sync.yml`](../../sync.yml). The caller is part of the baseline for every repository in the [sync cohort](../../../eng/SYNC.md#sync-cohort), including public, private, and internal repositories, and a separate group keeps it for `radius` and `resource-types-verification`. Refresh the cohort as described there when repositories are added or archived. Changes to the caller or sync configuration trigger the normal Sync workflow when pushed to `main`; no separate sync workflow or discovery script is used.
+The existing [Sync workflow](../../workflows/sync.yml) distributes the caller through [`.github/sync.yml`](../../sync.yml). The caller is part of the baseline for every repository in the [sync cohort](../../../eng/SYNC.md#sync-cohort), including public, private, and internal repositories. Refresh the cohort as described there when repositories are added or archived. Changes to the caller or sync configuration trigger the normal Sync workflow when pushed to `main`; no separate sync workflow or discovery script is used.
 
 Only [`workflow-templates/lockfile-registry-policy.yml`](../../../workflow-templates/lockfile-registry-policy.yml) is distributed, to `.github/workflows/lockfile-registry-policy.yml`. The implementation and tests stay here. The caller is delivered through the existing sync pull requests and `repo-sync` branch prefix; nothing is auto-merged. Every repository receives the caller on its default branch (`edge` for `docs` and `samples`).
 

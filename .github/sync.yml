@@ -28,10 +28,13 @@ group:
       radius-project/internal-issues
       radius-project/lab
       radius-project/on-call
+      radius-project/radius
       radius-project/recipes
       radius-project/resource-types-contrib
+      radius-project/resource-types-verification
       radius-project/roadmap
       radius-project/samples
+      radius-project/terraform-private-modules
       radius-project/website
       radius-project/wellknown
     files:
@@ -83,6 +86,25 @@ group:
       - source: sync-templates/.github/linters/.yamllint.yml
         dest: .github/linters/.yamllint.yml
 
+      - source: sync-templates/.github/linters/.cspell.yml
+        dest: .github/linters/.cspell.yml
+
+      # Preserve the existing .yaml destination instead of adding a second caller.
+      - source: workflow-templates/spellcheck.yml
+        dest: .github/workflows/spellcheck.yaml
+
+      # Create once; each repository owns its words after the seed is written.
+      # Merge independent word-list PRs before this central change; its merge
+      # triggers Sync. After dependent consumer cutovers, regenerate sync PRs
+      # so replace:false observes their dictionaries. Preserve real words when
+      # resolving conflicts with an already-generated empty seed.
+      - source: sync-templates/.cspellignore
+        dest: .cspellignore
+        replace: false
+
+      - source: sync-templates/.github/instructions/shell.instructions.md
+        dest: .github/instructions/shell.instructions.md
+
       - source: sync-templates/.github/instructions/github-workflows.instructions.md
         dest: .github/instructions/github-workflows.instructions.md
 
@@ -95,38 +117,32 @@ group:
       - source: sync-templates/.github/skills/markdown-lint/SKILL.md
         dest: .github/skills/markdown-lint/SKILL.md
 
-  # Public cohort repositories: license and code owners.
-  - repos: |
-      radius-project/.github
-      radius-project/ai-extensions
-      radius-project/bicep-types-aws
-      radius-project/blog
-      radius-project/community
-      radius-project/dashboard
-      radius-project/docs
-      radius-project/lab
-      radius-project/recipes
-      radius-project/resource-types-contrib
-      radius-project/roadmap
-      radius-project/samples
-      radius-project/website
+  # License and code owners for the whole cohort. Team existence does not prove
+  # repository access; administrators must verify grants before consumer merges.
+  - repos: *all_sync_repos
     files:
       - source: sync-templates/LICENSE.APACHE20
         dest: LICENSE
 
       - source: sync-templates/.github/CODEOWNERS.njk
         dest: .github/CODEOWNERS
-        template: &codeowners_template
+        template:
           maintainers_prefix: "@radius-project/maintainers-"
           approvers_prefix: "@radius-project/approvers-"
           oncall: "@radius-project/on-call"
-          # Repos that share an owning team instead of using their own repo
-          # name. blog and website are owned by the docs team, so they resolve
-          # to @radius-project/maintainers-docs and @radius-project/approvers-docs
-          # (docs itself already maps to the docs team via its repo name).
+          # CODEOWNERS strips dots before looking up keys: .github uses github.
+          # Verify radius team access on internal-issues, on-call, .github, lab
+          # and resource-types-verification, and deployment-engine team access.
           team_overrides:
             blog: docs
             website: docs
+            roadmap: community
+            terraform-private-modules: radius
+            internal-issues: radius
+            on-call: radius
+            github: radius
+            lab: radius
+            resource-types-verification: radius
           # Extra dependency paths where on-call can also approve changes.
           oncall_paths:
             bicep-types-aws:
@@ -142,113 +158,8 @@ group:
               - /Taskfile.yml
               - /.github/labels.yml
 
-  # deployment-engine and wellknown (private): license and code owners.
-  - repos: |
-      radius-project/deployment-engine
-      radius-project/wellknown
-    files:
-      - source: sync-templates/LICENSE.APACHE20
-        dest: LICENSE
-
-      - source: sync-templates/.github/CODEOWNERS.njk
-        dest: .github/CODEOWNERS
-        template: *codeowners_template
-
-  # internal-issues and on-call (private) have no LICENSE and no maintainers-/
-  # approvers- teams for CODEOWNERS. wellknown keeps its own cspell config, and
-  # its own labels workflow manages labels, so it is not in the PR status
-  # labels group.
-
-  # ----------------------------------------------------------------------------
-  # Existing mappings for repositories outside the sync cohort (radius,
-  # terraform-private-modules and resource-types-verification have sync=false;
-  # skills is archived). Kept as they were; do not add files or repositories.
-  # ----------------------------------------------------------------------------
-  - repos: |
-      radius-project/radius
-      radius-project/terraform-private-modules
-    files:
-      - source: sync-templates/LICENSE.APACHE20
-        dest: LICENSE
-
-      - source: sync-templates/.gitattributes
-        dest: .gitattributes
-
-      - source: sync-templates/.editorconfig
-        dest: .editorconfig
-
-      - source: sync-templates/.github/linters/.markdownlint.yml
-        dest: .github/linters/.markdownlint.yml
-
-      - source: sync-templates/.github/linters/.markdownlint-cli2.yaml
-        dest: .github/linters/.markdownlint-cli2.yaml
-
-      - source: sync-templates/.github/linters/.prettierrc.yml
-        dest: .github/linters/.prettierrc.yml
-
-      - source: sync-templates/.github/linters/.shellcheckrc
-        dest: .github/linters/.shellcheckrc
-
-      - source: sync-templates/.github/linters/.yamllint.yml
-        dest: .github/linters/.yamllint.yml
-
-      - source: sync-templates/.github/CODEOWNERS.njk
-        dest: .github/CODEOWNERS
-        template: *codeowners_template
-
-      - source: workflow-templates/dependency-review.yml
-        dest: .github/workflows/dependency-review.yml
-
-      - source: workflow-templates/dependabot-manager.yml
-        dest: .github/workflows/dependabot-manager.yml
-
-      - source: workflow-templates/dependabot-failures.yml
-        dest: .github/workflows/dependabot-failures.yml
-
-      - source: workflow-templates/issue-metrics.yml
-        dest: .github/workflows/issue-metrics.yml
-
-      - source: workflow-templates/pr-author.yml
-        dest: .github/workflows/pr-author.yml
-
-  - repos: |
-      radius-project/radius
-      radius-project/resource-types-verification
-    files:
-      - source: workflow-templates/lockfile-registry-policy.yml
-        dest: .github/workflows/lockfile-registry-policy.yml
-
-  - repos: |
-      radius-project/radius
-      radius-project/skills
-    files:
-      - source: sync-templates/.github/pull_request_template.md
-        dest: .github/pull_request_template.md
-
-  # ----------------------------------------------------------------------------
-  # Opt-in groups - repository-specific workflows and configs.
-  # ----------------------------------------------------------------------------
-  - repos: |
-      radius-project/radius
-    files:
-      - source: sync-templates/.github/instructions/shell.instructions.md
-        dest: .github/instructions/shell.instructions.md
-
-      # radius is outside the sync cohort but uses the shared instructions and
-      # skills too.
-      - source: sync-templates/.github/instructions/github-workflows.instructions.md
-        dest: .github/instructions/github-workflows.instructions.md
-
-      - source: sync-templates/.github/instructions/markdown.instructions.md
-        dest: .github/instructions/markdown.instructions.md
-
-      - source: sync-templates/.github/skills/conventional-commit/SKILL.md
-        dest: .github/skills/conventional-commit/SKILL.md
-
-      - source: sync-templates/.github/skills/markdown-lint/SKILL.md
-        dest: .github/skills/markdown-lint/SKILL.md
-
-  # Backports from main into existing release/X.Y branches.
+  # Only opt-in shared workflow: backports into existing release/X.Y branches.
+  # Requires RADIUS_RELEASE_BOT_* secrets. CodeQL remains repository-specific.
   - repos: |
       radius-project/radius
       radius-project/bicep-types-aws
@@ -260,28 +171,12 @@ group:
 
   # PR status labels - lifecycle labels, the read-only review signal relay, and
   # the centrally managed .github/labels.yml with the workflow that applies it.
-  # Enrolled: the sync cohort except wellknown (its own labels workflow deletes
-  # unlisted labels), plus the existing radius mapping. Add a repository only
-  # after its own lifecycle-label workflows have been removed.
+  # All cohort repositories. Remove competing local label writers before sync;
+  # wellknown#188 removes its local labels workflow and script atomically.
+  # Live existing pr: labels are preserved below; terraform-private-modules and
+  # resource-types-verification have none. wellknown has only pr:standard.
   # Docs: .github/actions/pr-status-labels/README.md
-  - repos: |
-      radius-project/.github
-      radius-project/ai-extensions
-      radius-project/bicep-types-aws
-      radius-project/blog
-      radius-project/community
-      radius-project/dashboard
-      radius-project/deployment-engine
-      radius-project/docs
-      radius-project/internal-issues
-      radius-project/lab
-      radius-project/on-call
-      radius-project/radius
-      radius-project/recipes
-      radius-project/resource-types-contrib
-      radius-project/roadmap
-      radius-project/samples
-      radius-project/website
+  - repos: *all_sync_repos
     files:
       - source: workflow-templates/pr-status-labels.yml
         dest: .github/workflows/pr-status-labels.yml
@@ -332,22 +227,69 @@ group:
               - name: pr:important
                 color: 86a16a
                 description: High-impact changes needing special attention during release and in release notes
-
-  # Spellcheck (cspell) config and workflow for the documentation-heavy repos.
-  # Destination workflow keeps the existing `.yaml` extension so it overwrites
-  # the per-repo workflow instead of creating a duplicate.
-  - repos: |
-      radius-project/blog
-      radius-project/docs
-      radius-project/radius
-      radius-project/resource-types-contrib
-      radius-project/website
-    files:
-      - source: sync-templates/.github/linters/.cspell.yml
-        dest: .github/linters/.cspell.yml
-
-      - source: workflow-templates/spellcheck.yml
-        dest: .github/workflows/spellcheck.yaml
+            wellknown:
+              - name: duplicate
+                color: CFD3D7
+                description: This issue or pull request already exists
+              - name: good first issue
+                color: 7057FF
+                description: Good for newcomers
+              - name: help wanted
+                color: "008672"
+                description: Extra attention is needed
+              - name: invalid
+                color: e4e669
+                description: This doesn't seem right
+              - name: question
+                color: D876E3
+                description: Further information is requested
+              - name: triaged
+                color: EEAC37
+                description: Triaged by project maintainers and in the backlog
+              - name: wontfix
+                color: FFFFFF
+                description: This will not be worked on
+              - name: deps/terraform
+                color: 006B75
+                description: Terraform dependency
+              - name: deps/devcontainer
+                color: 006B75
+                description: Dev Container dependency
+              - name: deps/github-actions
+                color: 006B75
+                description: GitHub Actions dependency
+              - name: deps/go
+                color: 006B75
+                description: Go dependency
+              - name: state/needs-more-details
+                color: CD42E6
+                description: Needs more details from the reporter
+              - name: state/stale
+                color: CD42E6
+                description: Stale or inactive work
+              - name: security
+                color: D73A4F
+                description: Security-related issues or dependencies
+              - name: pr:standard
+                color: 0E8A16
+                description: Standard pull request
+              # Keep the live names above and also create the new labels needed
+              # by wellknown#188. Do not rename the legacy dependency labels.
+              - name: dependencies
+                color: 0366D6
+                description: Pull requests that update a dependency file
+              - name: deps/devcontainers
+                color: 006B75
+                description: Dev Container dependency
+              - name: deps/opentofu
+                color: 006B75
+                description: OpenTofu dependency
+              - name: test-failure
+                color: d73a4a
+                description: A scheduled workflow or update job failed
+              - name: stale
+                color: CD42E6
+                description: Inactive pull request scheduled for automatic closure
 
   # ----------------------------------------------------------------------------
   # Dependabot - generated per-repo from one universal template. Declare only the
@@ -426,11 +368,28 @@ group:
                   - /002-order-console/radius/recipes/kubernetes/pubsub
                   - /002-order-console/radius/recipes/kubernetes/statestore
             on-call: *actions_only_ecosystems
+            radius:
+              - type: github-actions
+                directories: ["/", "/.github/actions/*"]
+              - type: gomod
+                directories: ["/", "/test/magpiego", "/test/testrp"]
+              - type: npm
+                directories: ["/", "/typespec", "/hack/bicep-types-radius/src/typespec-bicep-types"]
+              - type: docker
+                directories: ["/", "/**/*"]
+              - type: devcontainers
             recipes: *actions_only_ecosystems
             resource-types-contrib:
               - type: github-actions
               - type: gomod
               - type: devcontainers
+            resource-types-verification:
+              - type: github-actions
+                directories: ["/", "/.github/actions/*"]
+              - type: docker
+                directories:
+                  - /tests/kafka/quarkus-kafka-quickstart
+                  - /tests/mysql/dockersamples-todo-list-app
             roadmap: *actions_only_ecosystems
             samples:
               - type: github-actions
@@ -459,36 +418,12 @@ group:
               - type: github-actions
               - type: gomod
               - type: npm
+            terraform-private-modules:
+              - type: github-actions
+              - type: terraform
+                directory: /kubernetes-redis
             wellknown:
               - type: github-actions
               - type: devcontainers
               - type: opentofu
                 directories: ["/**/*"]
-
-  # Existing legacy scope, outside the sync cohort.
-  - repos: |
-      radius-project/radius
-    files:
-      - source: sync-templates/.github/dependabot.yml.njk
-        dest: .github/dependabot.yml
-        template:
-          ecosystems:
-            - type: github-actions
-              directories:
-                - "/"
-                - "/.github/actions/*"
-            - type: gomod
-              directories:
-                - "/"
-                - "/test/magpiego"
-                - "/test/testrp"
-            - type: npm
-              directories:
-                - "/"
-                - "/typespec"
-                - "/hack/bicep-types-radius/src/typespec-bicep-types"
-            - type: docker
-              directories:
-                - "/"
-                - "/**/*"
-            - type: devcontainers
