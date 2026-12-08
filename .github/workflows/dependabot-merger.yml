@@ -35,7 +35,7 @@ jobs:
     # job stays off until the organization variable lists a repository.
     if: github.repository == 'radius-project/.github' && vars.DEPENDABOT_MERGE_REPOSITORIES != ''
     name: Merge Dependabot pull requests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read

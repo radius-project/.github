@@ -14,7 +14,7 @@ jobs:
   pr-author:
     if: github.event_name == 'pull_request_target'
     name: Assign PR Author
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     concurrency:
       group: pr-author-${{ github.repository }}-${{ github.event.pull_request.number }}

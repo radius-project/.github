@@ -161,7 +161,7 @@ jobs:
   <required-job>:
     needs: merge-holds
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Require successful merge-hold validation

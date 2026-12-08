@@ -32,7 +32,7 @@ jobs:
     # Manual runs work anywhere, which allows testing from a fork.
     if: github.event_name != 'schedule' || github.repository_owner == 'radius-project'
     name: Check Dependabot runs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       actions: read
