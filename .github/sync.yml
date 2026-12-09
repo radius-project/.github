@@ -131,18 +131,14 @@ group:
           approvers_prefix: "@radius-project/approvers-"
           oncall: "@radius-project/on-call"
           # CODEOWNERS strips dots before looking up keys: .github uses github.
-          # Verify radius team access on internal-issues, on-call, .github, lab
-          # and resource-types-verification, and deployment-engine team access.
+          # Verify the selected maintainer and approver teams have repository
+          # access, including resource-types-contrib on resource-types-verification.
           team_overrides:
             blog: docs
             website: docs
-            roadmap: community
-            terraform-private-modules: radius
             internal-issues: radius
             on-call: radius
-            github: radius
-            lab: radius
-            resource-types-verification: radius
+            resource-types-verification: resource-types-contrib
           # Extra dependency paths where on-call can also approve changes.
           oncall_paths:
             bicep-types-aws:
