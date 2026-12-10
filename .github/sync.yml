@@ -324,6 +324,15 @@ group:
             dashboard:
               - type: github-actions
               - type: npm
+                ignore:
+                  # Resolved from vendored tarballs until registry releases are
+                  # adopted; the public npm registry returns 404 for both.
+                  - dependency-name: "@radius-project/core"
+                  - dependency-name: "@radius-project/graph-react"
+                  # Backstage requires MUI v5. Minor, patch and security
+                  # updates continue.
+                  - dependency-name: "@mui/material"
+                    update-types: [version-update:semver-major]
               - type: devcontainers
             deployment-engine:
               - type: github-actions
