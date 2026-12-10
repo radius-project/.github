@@ -393,7 +393,6 @@ group:
               - type: gomod
                 directory: /samples/aws-sqs
               - type: devcontainers
-              - type: gitsubmodule
               - type: npm
                 directories:
                   - "/playwright"
