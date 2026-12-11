@@ -23,7 +23,7 @@ The job needs `actions: read` to list runs and read job logs, and `issues: write
 ## How it works
 
 1. Finds the repository's Dependabot Updates workflow (`dynamic/dependabot/dependabot-updates`). Repositories where Dependabot has never run are skipped.
-2. Lists its completed runs from the last 8 days. Version updates run weekly, so every configured update has at least one run in that window.
+2. Lists its completed runs from the last 8 days. Version updates run daily, so every configured update has at least one run in that window.
 3. Groups runs by update, using the run title (package ecosystem, directories, and, for security updates, the dependency). An update counts as failing only when its latest run failed, so a failure that was fixed by a later run is not reported. A later successful grouped security update in the same ecosystem and directories also clears an earlier failure for any dependency it includes.
 4. Reads the log of each failing update's latest run and pulls the error types (for example `security_update_not_possible`) and the affected dependencies from the table Dependabot prints at the end of the job.
 5. Writes one issue titled `Dependabot updates are failing` with the `test-failure` label:
@@ -40,7 +40,7 @@ The reusable workflow accepts these inputs. The synced caller uses the defaults.
 | Input | Default | Description |
 | ----- | ------- | ----------- |
 | `label` | `test-failure` | Label used to find and tag the issue. Created if the repository does not have it. |
-| `lookback-days` | `8` | How many days of runs to check. Keep it above 7 so weekly version updates are always included. |
+| `lookback-days` | `8` | How many days of runs to check. Keep it at least 2 so daily version updates are always included. |
 | `dry-run` | `false` | Log the issue that would be written, in the job log and job summary, and change nothing. |
 
 ## Testing

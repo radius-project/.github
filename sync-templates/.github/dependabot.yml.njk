@@ -32,7 +32,7 @@
     ignore       (optional)  List of { dependency-name, versions?, update-types? } passthrough rules.
 
   Conventions applied automatically (org-wide standardization):
-    * schedule.interval ............ weekly
+    * schedule.interval ............ daily
     * cooldown.default-days ........ 7  (let brand-new releases settle before updating)
     * groups ....................... one grouped PR per ecosystem for BOTH version and
                                      security updates (patterns: ["*"]); the version-updates
@@ -98,7 +98,7 @@ updates:
     target-branch: "{{ repo.branch }}"
 {% endif %}
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
     commit-message:
@@ -144,7 +144,7 @@ updates:
       - "{{ dir }}"
 {% endfor %}
     schedule:
-      interval: weekly
+      interval: daily
     open-pull-requests-limit: 0
     commit-message:
       prefix: {{ "ci" if eco.type == "github-actions" else "chore" }}
