@@ -14,7 +14,7 @@ on:
         required: false
         default: test-failure
       lookback-days:
-        description: How many days of Dependabot runs to check. Dependabot version updates run weekly, so keep this above 7.
+        description: How many days of Dependabot runs to check. Dependabot version updates run daily, so keep this at least 2.
         type: number
         required: false
         default: 8
