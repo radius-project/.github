@@ -23,19 +23,10 @@ jobs:
       contents: read
       issues: read
     steps:
-      # The proposed file is data only; the pinned labeler parses it with a
-      # read-only token and applies it as a dry run.
-      - name: Checkout proposed labels
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github/labels.yml
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
       - name: Preview label changes
         uses: crazy-max/ghaction-github-labeler@092cfbf23c7572d3b5d55be3d667ede3df412e52 # v7.0.0
         with:
-          yaml-file: .github/labels.yml
+          files: .github/labels.yml
           skip-delete: true
           dry-run: true
 
@@ -51,16 +42,8 @@ jobs:
       contents: read
       issues: write
     steps:
-      - name: Checkout trusted labels
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .github/labels.yml
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
       - name: Sync labels
         uses: crazy-max/ghaction-github-labeler@092cfbf23c7572d3b5d55be3d667ede3df412e52 # v7.0.0
         with:
-          yaml-file: .github/labels.yml
+          files: .github/labels.yml
           skip-delete: true
