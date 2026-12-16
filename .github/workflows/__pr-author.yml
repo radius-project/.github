@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
 # docs:
 # - https://docs.github.com/en/rest/issues/assignees
+# - https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request
 # Metadata-only workflow: never check out or execute pull request code.
 ---
 name: __pr-author
@@ -34,24 +35,26 @@ jobs:
               return;
             }
 
-            const issueParams = {
+            // Read the live PR through the pulls API: pull-requests covers it, while issues.get needs issues: read,
+            // which private repositories do not grant implicitly.
+            const { data: livePullRequest } = await github.rest.pulls.get({
               ...context.repo,
-              issue_number: pullRequest.number
-            };
-            const { data: issue } = await github.rest.issues.get(issueParams);
+              pull_number: pullRequest.number
+            });
 
-            if (issue.state !== 'open') {
+            if (livePullRequest.state !== 'open') {
               core.info(`Pull request #${pullRequest.number} is closed; skipping assignment.`);
               return;
             }
 
-            if (issue.assignees.length > 0) {
+            if (livePullRequest.assignees.length > 0) {
               core.info(`Pull request #${pullRequest.number} already has assignees; leaving them unchanged.`);
               return;
             }
 
             const { data: updatedIssue } = await github.rest.issues.addAssignees({
-              ...issueParams,
+              ...context.repo,
+              issue_number: pullRequest.number,
               assignees: [author.login]
             });
             const assigned = updatedIssue.assignees.some(
