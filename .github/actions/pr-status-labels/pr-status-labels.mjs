@@ -159,6 +159,26 @@ export function heldLabels(pullRequest, labels) {
     .map((label) => label.name);
 }
 
+// Labels a stale policy must never expire: the do-not-merge hold, matched like
+// the hold check, and the two states that mean the PR waits on reviewers.
+// actions/stale splits its exempt list on commas, so a name with a comma would
+// silently stop matching.
+export function staleExemptLabels(labels) {
+  const names = new Set([
+    ...holdNames(labels).doNotMerge,
+    labels.states.needsReviewer.toLowerCase(),
+    labels.states.waitingForReview.toLowerCase()
+  ]);
+  for (const name of names) {
+    if (name.includes(",")) {
+      throw new Error(
+        `Invalid PR status labels: "${name}" contains a comma, so it cannot be a stale exemption`
+      );
+    }
+  }
+  return [...names];
+}
+
 const SUBMITTED_REVIEW_STATES = Object.freeze([
   "COMMENTED",
   "APPROVED",
@@ -895,7 +915,11 @@ async function syncPull(github, core, owner, repo, number, labels) {
   core.info(`#${number}: ${[...desired].join(", ") || "no automated labels"}`);
 }
 
-export const MODES = Object.freeze(["reconcile", "check-holds"]);
+export const MODES = Object.freeze([
+  "reconcile",
+  "check-holds",
+  "stale-exemptions"
+]);
 
 /**
  * @param {import('@actions/github-script').AsyncFunctionArguments} AsyncFunctionArguments
@@ -915,6 +939,11 @@ export default async (
   }
   const labels = resolveLabels(labelOverride);
   core.setOutput("labels", JSON.stringify(labels));
+
+  if (mode === "stale-exemptions") {
+    core.setOutput("stale-exempt-labels", staleExemptLabels(labels).join(","));
+    return;
+  }
 
   if (mode === "check-holds") {
     const holds = heldLabels(context.payload.pull_request, labels);

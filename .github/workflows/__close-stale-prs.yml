@@ -5,6 +5,12 @@ name: __close-stale-prs
 
 on:
   workflow_call:
+    inputs:
+      labels:
+        description: Optional JSON object that overrides default PR status label names (for example vars.PR_STATUS_LABELS).
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -15,6 +21,15 @@ jobs:
     permissions:
       pull-requests: write
     steps:
+      # `$/` resolves to this repository at the commit of this reusable
+      # workflow, so callers can reference the workflow at @main.
+      - name: Resolve exempt labels
+        id: labels
+        uses: $/.github/actions/pr-status-labels
+        with:
+          mode: stale-exemptions
+          labels: ${{ inputs.labels }}
+
       - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
         with:
           repo-token: ${{ github.token }}
@@ -22,6 +37,6 @@ jobs:
           stale-pr-label: stale
           days-before-pr-stale: 28
           days-before-pr-close: 1
-          exempt-pr-labels: pr:do-not-merge,pr:needs-reviewer,pr:waiting-for-review
+          exempt-pr-labels: ${{ steps.labels.outputs.stale-exempt-labels }}
           days-before-issue-stale: -1
           days-before-issue-close: -1

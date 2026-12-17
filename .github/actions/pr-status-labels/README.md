@@ -17,7 +17,7 @@ The logic lives once in this repository. Other repositories in the organization 
 
 | Path | Purpose |
 | ---- | ------- |
-| [`.github/actions/pr-status-labels/`](./action.yml) | Composite action holding the reconciler script and the default label names in [`labels.json`](./labels.json). Supports `reconcile` and `check-holds` modes. |
+| [`.github/actions/pr-status-labels/`](./action.yml) | Composite action holding the reconciler script and the default label names in [`labels.json`](./labels.json). Supports `reconcile`, `check-holds` and `stale-exemptions` modes. |
 | [`.github/workflows/__pr-status-labels.yml`](../../workflows/__pr-status-labels.yml) | Reusable workflow holding the writer job, its permissions, and its run filter. Loads the action with `$/` at the same commit. |
 | [`.github/workflows/__pr-holds.yml`](../../workflows/__pr-holds.yml) | Reusable workflow that runs the [hold check](#hold-check) with no token permissions. Loads the action with `$/` at the same commit. |
 | [`workflow-templates/pr-status-labels.yml`](../../../workflow-templates/pr-status-labels.yml) | Caller (`PR Status Labels`) with the triggers and the repository-wide concurrency group. |
@@ -29,7 +29,7 @@ The logic lives once in this repository. Other repositories in the organization 
 
 | Input | Default | Description |
 | ----- | ------- | ----------- |
-| `mode` | `reconcile` | `reconcile` updates lifecycle labels for the triggering event. `check-holds` fails when the pull request carries a manual hold label. |
+| `mode` | `reconcile` | `reconcile` updates lifecycle labels for the triggering event. `check-holds` fails when the pull request carries a manual hold label. `stale-exemptions` only resolves the labels the [stale policy](../../../eng/SYNC.md#stale-pull-requests) must not expire. |
 | `labels` | `""` | Optional JSON object that overrides default label names. See [Configuration](#configuration). |
 | `pr-number` | `""` | Pull request to reconcile on `workflow_dispatch`. Empty reconciles every open pull request. Ignored for other events. |
 | `review-signal-workflow` | `PR Review Signal` | Name of the read-only relay. Other `workflow_run` events are ignored. |
@@ -39,6 +39,7 @@ The logic lives once in this repository. Other repositories in the organization 
 | ------ | ----------- |
 | `labels` | Validated label-name mapping as JSON, with `states` and `manual` sections. |
 | `holds` | JSON array of manual hold labels found on the pull request. Set only in `check-holds` mode. |
+| `stale-exempt-labels` | Comma-separated `pr:do-not-merge`, `pr:needs-reviewer` and `pr:waiting-for-review` names after overrides, including the default do-not-merge name as the hold check matches it. Set only in `stale-exemptions` mode, which fails if any of these names contains a comma. |
 
 The reusable workflow accepts `pr-number`, `labels`, and `review-signal-workflow` inputs with the same meaning. It requires the caller to grant `contents: read`, `issues: write`, and `pull-requests: write`.
 
@@ -109,6 +110,8 @@ A rename takes effect on the next run and does not migrate existing labels. To r
 1. Define each new name centrally in the repository's `repo_labels` entry in [`.github/sync.yml`](../../sync.yml), with `from_name: <old-name>`, so the [label catalog](#label-catalog) sync renames the existing label and keeps its assignments. A repository label whose `name` or `from_name` matches a shared label replaces it. Without these definitions, the renamed labels have no color or description, and the default-named labels are recreated.
 2. Set `PR_STATUS_LABELS` after the sync pull request merges and the renamed labels exist.
 3. If you rename a manual hold label, also pass the override literally to the [hold check](#hold-check), because configuration variables are not available to fork `pull_request` runs.
+
+The synced stale workflow passes `PR_STATUS_LABELS` to this action, so renamed `pr:do-not-merge`, `pr:needs-reviewer` and `pr:waiting-for-review` labels stay exempt from closing without any other change. Keep those three names free of commas.
 
 Release-impact labels and review or merge policy are not configured here. The release-impact check that requires `pr:standard` or `pr:important` (`PR Required Labels` in `radius-project/radius`) is Radius-only and is not part of this package; other repositories that list those labels in `repo_labels` only get their definitions.
 
