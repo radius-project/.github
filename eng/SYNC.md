@@ -419,7 +419,7 @@ PR author assignment is maintained in [the reusable master workflow](../.github/
 
 On `opened` and `reopened`, the workflow assigns a human author only when the live PR is open and has no assignees. Bot-authored, closed, and already-assigned PRs are skipped. Existing assignees are never replaced. API errors and ignored assignment requests fail the run instead of silently succeeding.
 
-The caller uses `pull_request_target` to support fork PRs. This automation is **metadata-only**: never add PR checkout, PR code execution, or untrusted PR artifacts. The caller and master grant only `pull-requests: write`, and no custom secrets are required. The externally sourced action is pinned to a full commit SHA.
+The caller uses `pull_request_target` to support fork PRs. This automation is **metadata-only**: never add PR checkout, PR code execution, or untrusted PR artifacts. The caller and master grant only `pull-requests: write`, and no custom secrets are required. The master reads the live PR through the pulls API because `issues.get` needs `issues: read`, which private repositories such as `deployment-engine` do not grant implicitly. The externally sourced action is pinned to a full commit SHA.
 
 The caller is part of the [baseline](#baseline-files) for the whole cohort, at `.github/workflows/pr-author.yml`. Existing open PRs are not backfilled; the workflow handles new or reopened PRs after its sync PR merges. `wellknown` replaces its local assignee workflow, which skipped fork PRs, in the same change that adds this caller; fork PRs are then assigned too. See [Rollout](#rollout).
 
