@@ -11,7 +11,7 @@ The [shared baseline](../eng/SYNC.md#baseline-files) enrolls all 20 cohort repos
 
 ## Stale pull requests
 
-[`close-stale-prs.yml`](./close-stale-prs.yml) calls the shared PR-only stale policy daily at 18:00 UTC: mark after 90 inactive days and close after another 7 days. Issues and PRs labeled `pr:do-not-merge` or `pr:needs-author-response` are excluded. It is synced to the whole [sync cohort](../eng/SYNC.md#sync-cohort) and replaces the existing same-path workflows in `docs` and `samples` on their default branch, `edge`. See [Stale Pull Requests](../eng/SYNC.md#stale-pull-requests).
+[`close-stale-prs.yml`](./close-stale-prs.yml) calls the shared PR-only stale policy daily at 18:00 UTC: mark after 28 inactive days and close 1 day later. PRs labeled `pr:do-not-merge`, `pr:needs-reviewer` or `pr:waiting-for-review` are excluded; drafts and approved PRs are not. It is synced to the whole [sync cohort](../eng/SYNC.md#sync-cohort) and replaces the existing same-path workflows in `docs` and `samples` on their default branch, `edge`. See [Stale Pull Requests](../eng/SYNC.md#stale-pull-requests).
 
 ## Dependency review
 

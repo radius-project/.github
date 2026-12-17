@@ -1,6 +1,6 @@
 {
   "name": "Close stale pull requests",
-  "description": "Mark pull requests stale after 90 inactive days and close them after another 7 days, without processing issues.",
+  "description": "Mark pull requests stale after 28 inactive days and close them 1 day later, without processing issues.",
   "iconName": "octicon clock",
   "categories": [
     "Automation"
