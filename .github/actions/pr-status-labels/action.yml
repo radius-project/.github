@@ -12,6 +12,7 @@ inputs:
     description: >-
       `reconcile` updates the lifecycle labels for the triggering event.
       `check-holds` fails when the pull request carries a manual hold label.
+      `stale-exemptions` only resolves the labels a stale policy must not expire.
     required: false
     default: reconcile
   labels:
@@ -45,6 +46,9 @@ outputs:
   holds:
     description: JSON array of manual hold labels found on the pull request. Set only in `check-holds` mode.
     value: ${{ steps.run.outputs.holds }}
+  stale-exempt-labels:
+    description: Comma-separated labels a stale policy must not expire. Set only in `stale-exemptions` mode.
+    value: ${{ steps.run.outputs.stale-exempt-labels }}
 
 runs:
   using: composite
