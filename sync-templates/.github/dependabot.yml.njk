@@ -30,6 +30,11 @@
     directories  (optional)  List of directories/globs. Required for any wildcard
                              path (e.g. "/**/*"). Takes precedence over `directory`.
     ignore       (optional)  List of { dependency-name, versions?, update-types? } passthrough rules.
+    groups       (optional)  Ordered list of { name, patterns?, exclude-patterns? } version-update
+                             groups that replace the default single group. `patterns`
+                             defaults to ["*"]. Dependabot puts each dependency in the first
+                             group it matches and creates the group PRs in this order, all in
+                             one job. Use it when one group's PR takes too long to create.
 
   Conventions applied automatically (org-wide standardization):
     * schedule.interval ............ daily
@@ -38,7 +43,8 @@
                                      security updates (patterns: ["*"]); the version-updates
                                      group is named after the ecosystem (e.g. "go-deps",
                                      "javascript-deps", "github-actions"), the security-updates group
-                                     is named "security"
+                                     is named "security"; `groups` replaces only the
+                                     version-updates group
     * commit-message.prefix ........ "ci" for github-actions, otherwise "chore"; include: scope
     * labels ....................... "deps/<ecosystem>" on every PR (e.g. deps/github-actions, deps/npm)
     * target-branch ................ emitted automatically when synced to a non-default
@@ -108,10 +114,27 @@ updates:
       - dependencies
       - deps/{{ eco.type }}
     groups:
+{% if eco.groups %}
+{% for group in eco.groups %}
+      {{ group.name }}:
+        applies-to: version-updates
+        patterns:
+{% for pattern in group.patterns or ["*"] %}
+          - "{{ pattern }}"
+{% endfor %}
+{% if group['exclude-patterns'] %}
+        exclude-patterns:
+{% for pattern in group['exclude-patterns'] %}
+          - "{{ pattern }}"
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% else %}
       {{ friendlyGroupNames[eco.type] if friendlyGroupNames[eco.type] else eco.type }}:
         applies-to: version-updates
         patterns:
           - "*"
+{% endif %}
       security:
         applies-to: security-updates
         patterns:
