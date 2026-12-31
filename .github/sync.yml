@@ -328,7 +328,7 @@ group:
                   # Resolved from vendored tarballs until registry releases are
                   # adopted; the public npm registry returns 404 for both.
                   - dependency-name: "@radius-project/core"
-                  - dependency-name: "@radius-project/graph-react"
+                  - dependency-name: "@radius-project/react-graph"
                   # Backstage requires MUI v5. Minor, patch and security
                   # updates continue.
                   - dependency-name: "@mui/material"
