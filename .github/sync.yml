@@ -379,6 +379,14 @@ group:
                 directories: ["/", "/.github/actions/*"]
               - type: gomod
                 directories: ["/", "/test/magpiego", "/test/testrp"]
+                # Writing release notes for ~45 AWS SDK modules takes most of
+                # the job's time limit, so AWS gets its own group, created after
+                # the rest.
+                groups:
+                  - name: go-deps
+                    exclude-patterns: ["github.com/aws/*"]
+                  - name: aws-sdk
+                    patterns: ["github.com/aws/*"]
               - type: npm
                 directories: ["/", "/typespec", "/hack/bicep-types-radius/src/typespec-bicep-types"]
               - type: docker
